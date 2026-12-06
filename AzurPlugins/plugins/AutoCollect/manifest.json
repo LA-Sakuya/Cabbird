@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 2,
+  "id": "azur.auto-collect",
+  "name": "SS_AutoCollect",
+  "author": "Azur",
+  "license": "AGPL-3.0-only",
+  "version": "0.2.0",
+  "description": "Ground teleport from one chest, collectible, kibo egg or oculus to the next, with Kibo's range pickup and kill aura running on the way.",
+  "entry": "plugin.dll",
+  "api": {
+    "major": 1,
+    "minMinor": 0,
+    "maxMinor": 0
+  },
+  "games": [
+    "ap"
+  ],
+  "builds": [
+    "ap-*"
+  ],
+  "loadPhase": "game-ready",
+  "services": [
+    {
+      "id": "cabbird.ui",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.window",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.localization",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.config",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.scheduler",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.unity.il2cpp",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.unity.player",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.unity.player-motion",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.game-lifecycle",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.profile",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.json",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.core",
+      "minVersion": 1,
+      "optional": true
+    }
+  ],
+  "capabilities": [
+    "ui",
+    "ui-window",
+    "configuration",
+    "scheduler",
+    "unity-il2cpp",
+    "unity-player-snapshot",
+    "unity-player-motion",
+    "json"
+  ]
+}

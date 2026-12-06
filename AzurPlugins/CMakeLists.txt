@@ -82,3 +82,6 @@ endfunction()
 # SS_RouteCapture (SS_路线捕捉): plugins/RouteCapture builds the shared source plugins/Capture/plugin.cpp
 # with AZUR_ROUTE_CAPTURE.
 azur_add_plugin(azur_route_capture RouteCapture plugins/RouteCapture/plugin.cpp)
+# SS_AutoCollect (SS_自动采集): plugins/AutoCollect builds the shared source plugins/Farm/farm.inc
+# with AZUR_FARM_COLLECT.
+azur_add_plugin(azur_auto_collect AutoCollect plugins/AutoCollect/plugin.cpp)

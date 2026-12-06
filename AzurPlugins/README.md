@@ -1,43 +1,69 @@
-# SS_路线捕捉（SS_RouteCapture）
+# Azur 插件（日服）
 
-アズールプロミリア 日服 PC 版的 Cabbird 插件：奇波星结自动捕捉，移植自 [Kibo](https://github.com/CabbirdAP/Kibo)（AGPL-3.0-only）的捕捉状态机。
+アズールプロミリア 日服 PC 版的 Cabbird 插件，功能移植自 [Kibo](https://github.com/CabbirdAP/Kibo)（AGPL-3.0-only）。
+
+适用：游戏日服 1.0.2，Cabbird 1.2.0（插件 ABI v1）。
+
+## 插件
+
+### SS_路线捕捉（SS_RouteCapture）
+
+奇波星结自动捕捉，基于 Kibo 的捕捉状态机。
 
 - 四种模式：附近、全图、补充图鉴（只抓图鉴未满的）、路线（沿规划好的刷新点循环）。
 - 捕捉名单与杀戮名单可同时指定；闪光和特殊个体始终捕捉，不会被击杀。
 - 路线规划：按族（可多选进化链）、系别或整张地图，从奇波刷新点目录生成本图站点；也可手动记录点。
 - 一轮结束后按设置的刷新时间等待再开始下一轮；连续多轮为空的站点自动跳过；宝箱怪（ミミック）忽略。
 
-适用：游戏日服 1.0.2，Cabbird 1.2.0（插件 ABI v1）。
+### SS_自动采集（SS_AutoCollect）
 
-## 目录
+依次贴地传送到宝箱、采集物、奇波蛋和星瞳，途中自动范围采集，并可开启杀戮光环。
+
+- 目标：按类别勾选（宝箱、采集物、奇波蛋、星瞳等），每次前往最近的未访问目标；也会尝试每日随机刷新的宝箱（尚未充分验证）。
+- 奇波蛋：使用服务器的动态对象列表判断哪些刷新位置当前有蛋，空位置直接跳过。
+- 范围采集：到站后自动拾取范围内的采集物和宝箱。
+- 杀戮光环：可调半径、每轮目标数、间隔和单个目标的最大伤害段数；闪光和特殊个体默认不打。
+- 宝箱怪（ミミック）忽略。
+
+## 直接使用
+
+仓库根目录的 `plugins/RouteCapture/` 和 `plugins/AutoCollect/` 是编译好的插件包（manifest、plugin.dll、locales、profile）。
+把需要的文件夹复制到 `<Cabbird 目录>\Cabbird\plugins\` 下，在插件管理器里启用即可。
+
+- SS_路线捕捉 请勿与 Kibo / RarityScan 的捕捉、其他奇波路线插件或杀戮光环同时运行。
+- SS_自动采集 自带杀戮光环，请勿再同时开启其他杀戮光环。
+
+## 源码目录（AzurPlugins/）
 
 | 路径 | 内容 |
 | --- | --- |
-| `plugins/RouteCapture/` | 包：manifest、locales、profile、UI 需求文档；`plugin.cpp` 以 `AZUR_ROUTE_CAPTURE` 编译共享源码 |
-| `plugins/Capture/` | 共享源码 `plugin.cpp` 与源文案目录 `locales/zh-CN.json` |
+| `plugins/RouteCapture/` | 包：manifest、locales、profile、UI 需求文档；`plugin.cpp` 以 `AZUR_ROUTE_CAPTURE` 编译共享源码 `plugins/Capture/plugin.cpp` |
+| `plugins/Capture/` | 捕捉共享源码与源文案目录 `locales/zh-CN.json` |
+| `plugins/AutoCollect/` | 包：manifest、locales、profile、UI 需求文档；`plugin.cpp` 以 `AZUR_FARM_COLLECT` 编译共享源码 `plugins/Farm/farm.inc` |
+| `plugins/Farm/` | 采集共享源码与源文案目录 `locales/zh-CN.json` |
 | `common/` | 公共静态库：Lua 桥（经游戏 xLua 执行）、IL2CPP 托管调用、贴地传送、刷新点目录 |
-| `common/lua/` | 嵌入插件的 Lua 模块：`capture.lua`（捕捉状态机）、`capture_points.lua` |
+| `common/lua/` | 嵌入插件的 Lua 模块：`capture.lua`、`capture_points.lua`（捕捉），`collect.lua`、`egg_points.lua`、`pickup.lua`、`aura.lua`（采集与光环） |
 | `common/data/kibo_points.tsv` | 奇波刷新点目录，由 `tools/gen_kibo_points.py` 从解包的游戏数据生成 |
-| `tools/` | 文案同步、文案键检查、Lua 语法检查、刷新点生成脚本 |
+| `tools/` | 文案同步、文案键检查、Lua 语法检查、刷新点与奇波蛋位置生成脚本 |
 
 ## 构建
 
-需要 Windows x64、Visual Studio 2022（MSVC）、CMake 3.25+。SDK 头文件直接取自本仓库根目录（`CABBIRD_ROOT` 默认为上级目录）。
+需要 Windows x64、Visual Studio 2022（MSVC）、CMake 3.25+。SDK 头文件直接取自本仓库（`CABBIRD_ROOT` 默认为上级目录）。
 
 ```powershell
 cmake -S AzurPlugins -B AzurPlugins/.build
-cmake --build AzurPlugins/.build --config RelWithDebInfo --target azur_route_capture
+cmake --build AzurPlugins/.build --config RelWithDebInfo --target azur_route_capture azur_auto_collect
 ```
 
-产物在 `AzurPlugins/.build/packages/RouteCapture/`。把该文件夹复制到 `<Cabbird 目录>\Cabbird\plugins\RouteCapture\`（不需要 `plugin.lib`、`plugin.exp`、`.pdb`），在插件管理器里启用「SS_路线捕捉」。
+产物在 `AzurPlugins/.build/packages/<包名>/`，使用时不需要 `plugin.lib`、`plugin.exp`、`.pdb`。
 
-修改 `plugins/Capture/locales/zh-CN.json` 后运行 `python -I AzurPlugins/tools/sync_variant_locales.py` 生成包内文案。
+修改 `plugins/Capture/locales/zh-CN.json` 或 `plugins/Farm/locales/zh-CN.json` 后，运行 `python -I AzurPlugins/tools/sync_variant_locales.py` 生成包内文案。
 
 ## 注意
 
 - 插件不得使用 `thread_local`：Cabbird 拒绝带静态 TLS 的插件映像（unsupported-static-tls）。
-- 请勿与 Kibo / RarityScan 的捕捉、其他奇波路线插件或杀戮光环同时运行。
 - 文案不使用中文句号「。」（Cabbird i18n 检查规则）。
+- 游戏版本更新后可能需要同步更新。
 
 ## 许可
 
