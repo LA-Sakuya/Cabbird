@@ -85,3 +85,5 @@ azur_add_plugin(azur_route_capture RouteCapture plugins/RouteCapture/plugin.cpp)
 # SS_AutoCollect (SS_自动采集): plugins/AutoCollect builds the shared source plugins/Farm/farm.inc
 # with AZUR_FARM_COLLECT.
 azur_add_plugin(azur_auto_collect AutoCollect plugins/AutoCollect/plugin.cpp)
+# SS_Combat (SS_战斗): god mode, stealth, multi-hit, no skill cooldown, kill aura.
+azur_add_plugin(azur_combat Combat plugins/Combat/plugin.cpp)

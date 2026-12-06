@@ -19,19 +19,29 @@
 
 依次贴地传送到宝箱、采集物、奇波蛋和星瞳，途中自动范围采集，并可开启杀戮光环。
 
-- 目标：按类别勾选（宝箱、采集物、奇波蛋、星瞳等），每次前往最近的未访问目标；也会尝试每日随机刷新的宝箱（尚未充分验证）。
+- 目标：按类别勾选（宝箱、采集物、奇波蛋、星瞳等），每次前往最近的未访问目标，包括每日随机刷新的宝箱。
 - 奇波蛋：使用服务器的动态对象列表判断哪些刷新位置当前有蛋，空位置直接跳过。
 - 范围采集：到站后自动拾取范围内的采集物和宝箱。
 - 杀戮光环：可调半径、每轮目标数、间隔和单个目标的最大伤害段数；闪光和特殊个体默认不打。
 - 宝箱怪（ミミック）忽略。
 
+> **已知问题**：奇波蛋和每日宝箱可能存在问题（可能前往已经没有蛋的位置、漏掉部分蛋，或无法打开每日随机宝箱）。
+
+### SS_战斗（SS_Combat）
+
+- 无敌：角色不受伤害。
+- 隐身：敌人不主动发现角色。
+- 倍攻：每次命中的总段数可调（1～1024），额外段与原伤害相同，不改单段数值（Hook 游戏自身的伤害执行，入口地址由 `profile/` 校验）。
+- 技能无冷却：清除技能冷却，充能次数和能量保持满值。
+- 杀戮光环：可调半径、每轮目标数、间隔和单个目标的最大伤害段数；闪光和特殊个体默认不打。
+
 ## 直接使用
 
-仓库根目录的 `plugins/RouteCapture/` 和 `plugins/AutoCollect/` 是编译好的插件包（manifest、plugin.dll、locales、profile）。
+仓库根目录的 `plugins/RouteCapture/`、`plugins/AutoCollect/` 和 `plugins/Combat/` 是编译好的插件包（manifest、plugin.dll、locales、profile）。
 把需要的文件夹复制到 `<Cabbird 目录>\Cabbird\plugins\` 下，在插件管理器里启用即可。
 
 - SS_路线捕捉 请勿与 Kibo / RarityScan 的捕捉、其他奇波路线插件或杀戮光环同时运行。
-- SS_自动采集 自带杀戮光环，请勿再同时开启其他杀戮光环。
+- SS_自动采集 和 SS_战斗 都带杀戮光环，同一时间只开其中一个，也不要与 Kibo、Cabbird KillAura 等其他杀戮光环同时开启。
 
 ## 源码目录（AzurPlugins/）
 
@@ -41,8 +51,9 @@
 | `plugins/Capture/` | 捕捉共享源码与源文案目录 `locales/zh-CN.json` |
 | `plugins/AutoCollect/` | 包：manifest、locales、profile、UI 需求文档；`plugin.cpp` 以 `AZUR_FARM_COLLECT` 编译共享源码 `plugins/Farm/farm.inc` |
 | `plugins/Farm/` | 采集共享源码与源文案目录 `locales/zh-CN.json` |
+| `plugins/Combat/` | 包与源码：无敌、隐身、倍攻、技能无冷却、杀戮光环；倍攻的 Hook 入口在 `profile/compatibility.profile.json` |
 | `common/` | 公共静态库：Lua 桥（经游戏 xLua 执行）、IL2CPP 托管调用、贴地传送、刷新点目录 |
-| `common/lua/` | 嵌入插件的 Lua 模块：`capture.lua`、`capture_points.lua`（捕捉），`collect.lua`、`egg_points.lua`、`pickup.lua`、`aura.lua`（采集与光环） |
+| `common/lua/` | 嵌入插件的 Lua 模块：`capture.lua`、`capture_points.lua`（捕捉），`collect.lua`、`egg_points.lua`、`pickup.lua`（采集），`aura.lua`（杀戮光环，采集与战斗共用） |
 | `common/data/kibo_points.tsv` | 奇波刷新点目录，由 `tools/gen_kibo_points.py` 从解包的游戏数据生成 |
 | `tools/` | 文案同步、文案键检查、Lua 语法检查、刷新点与奇波蛋位置生成脚本 |
 
@@ -52,7 +63,7 @@
 
 ```powershell
 cmake -S AzurPlugins -B AzurPlugins/.build
-cmake --build AzurPlugins/.build --config RelWithDebInfo --target azur_route_capture azur_auto_collect
+cmake --build AzurPlugins/.build --config RelWithDebInfo --target azur_route_capture azur_auto_collect azur_combat
 ```
 
 产物在 `AzurPlugins/.build/packages/<包名>/`，使用时不需要 `plugin.lib`、`plugin.exp`、`.pdb`。
