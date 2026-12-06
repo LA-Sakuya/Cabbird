@@ -2021,8 +2021,15 @@ local function spotTick(origin, nameList)
     end
   end
   local R = S.spotRound
+  -- 站点变了（重新规划或增删记录点）：正在进行的一轮作废，按新站点从头开始，
+  -- 否则「停止后保留本轮计时」会让旧路线的整轮站点继续跑下去
+  if R and R.pointsText ~= S.spotPointsText then
+    note(string.format("路线站点已改变（%d → %d 个点），按新路线重新开始一轮", #(R.stops or {}), #points))
+    S.spotRound, S.killQueue, S.killing = nil, nil, nil
+    R = nil
+  end
   if not R then
-    R = { stops = spotStops(points), index = 0, phase = "travel", t0 = 0,
+    R = { stops = spotStops(points), index = 0, phase = "travel", t0 = 0, pointsText = S.spotPointsText,
           caught = {}, givenUp = {}, attempts = {}, jobs = {}, retried = false, killed = {} }
     S.spotRound = R
     -- 连续几轮都空的站点视为错误点位；站点列表变了（重新规划）就重新统计
@@ -2356,6 +2363,7 @@ function S.tick(mode, radius, dexLimit, waitSeconds, weaken, hpPct, allowUnknown
       S.visited = {}
       S.flagsCache = {}
       S.staticCache = {}
+      S.killedSet = {}
       S.spotScanJob = nil
       S.nearMark = {}
       S.tpDone = {}
@@ -2786,12 +2794,15 @@ function S.tick(mode, radius, dexLimit, waitSeconds, weaken, hpPct, allowUnknown
         -- ② 开关开启时：同名里“非特殊”的直接秒杀（优先于抓未满/任意同名）
         if not row and S.killNonSpecial then
           local victim
+          S.killedSet = S.killedSet or {}
           for _, candidate in ipairs(namedRows) do
             local captured = candidate.uuid and S.visited["e" .. tostring(candidate.uuid)]
-            if not candidate.special and not captured
-               and (not victim or (candidate.distance or 0) < (victim.distance or 0)) then victim = candidate end
+            if not candidate.special and not captured and not S.killedSet[tostring(candidate.uuid)]
+               and (not victim or (candidate.distance or 0) < (victim.distance or 0))
+               and rowStillAlive(candidate) then victim = candidate end
           end
           if victim then
+            S.killedSet[tostring(victim.uuid)] = true
             S.killing = {entity_id = victim.entity_id, name = victim.name, tries = 0, hp0 = victim.hp}
             note(string.format("开始秒杀 %s（HP %s）", tostring(victim.name or ""), tostring(victim.hp or 0)))
             if (victim.distance or 0) > 20 then
@@ -2829,11 +2840,15 @@ function S.tick(mode, radius, dexLimit, waitSeconds, weaken, hpPct, allowUnknown
                              and (not (candidate.boss and S.skipBoss))
                              and (not isNamed)             -- 点名的预设不杀
                              and (not keepBecauseUnfilled) -- 图鉴没满的预设不杀
-            if killThis then
-              if not victim or (candidate.distance or 0) < (victim.distance or 0) then victim = candidate end
+                             and not (S.killedSet or {})[tostring(candidate.uuid)]  -- 打过的不再重复选
+            if killThis and (not victim or (candidate.distance or 0) < (victim.distance or 0))
+               and rowStillAlive(candidate) then
+              victim = candidate
             end
           end
           if victim then
+            S.killedSet = S.killedSet or {}
+            S.killedSet[tostring(victim.uuid)] = true
             S.killing = {entity_id = victim.entity_id, name = victim.name, tries = 0, hp0 = victim.hp}
             note(string.format("开始秒杀 %s（HP %s）", tostring(victim.name or ""), tostring(victim.hp or 0)))
             if (victim.distance or 0) > 20 then
