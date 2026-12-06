@@ -84,9 +84,9 @@
     "set.hp_percent": "打残到血量（%）",
     "set.kill_others": "指定全图时击杀非目标 / 图鉴满 / 非特殊个体",
     "set.kill_skip_unfilled": "只击杀图鉴已满的奇波",
-    "set.kill_hits": "每次击杀命中次数",
-    "set.respawn_seconds": "一轮结束后等待刷新（秒）",
-    "set.spot_settle_seconds": "到点后等奇波加载（秒）",
+    "set.kill_hits": "每次攻击的段数（越大单次伤害越高，1～64）",
+    "set.respawn_seconds": "刷新间隔（秒，从每轮开始时计时）",
+    "set.spot_settle_seconds": "到点后等奇波加载（秒，所有模式通用）",
     "set.spot_radius": "记录点扫描半径（米）",
     "set.resume_timer": "停止后保留本轮倒计时",
     "group.other": "其他",
@@ -161,7 +161,7 @@
     "route.step3": "步骤 3：启动挂机",
     "group.route": "路线与刷新设置（路线模式）",
     "set.spot_hint": "附近已载入的站点没有活着的目标时不传送；连续 3 轮都没有目标的站点视为错误点位并跳过",
-    "status.round_wait": "本轮完成，{0}:{1} 后开始下一轮",
+    "status.round_wait": "本轮完成，{0}:{1} 后开始下一轮（刷新间隔从本轮开始时计时）",
     "phase.wait": "等待刷新",
     "targets.none": "▲ 请在「目标」页添加要捕捉或击杀的奇波",
     "mode.route": "路线",
@@ -182,6 +182,10 @@
     "near.add_kill": "杀戮",
     "route.action": "加入",
     "route.result_too_many": "规划结果：已规划 {0} 站，奇波超过 40 个，名单未变更",
-    "route.result_kill": "规划结果：已规划 {0} 站，杀戮名单已更新为 {1} 个"
+    "route.result_kill": "规划结果：已规划 {0} 站，杀戮名单已更新为 {1} 个",
+    "set.spot_land_seconds": "落地后多久才判断站点（秒，设备较慢时调大）",
+    "set.scan_budget_ms": "每次扫描最多占用（毫秒，游戏卡顿时调小）",
+    "set.scan_gap_seconds": "两遍扫描之间的间隔（秒，游戏卡顿时调大）",
+    "set.hide_damage_text": "运行时隐藏伤害数字（停止后恢复）"
   }
 }

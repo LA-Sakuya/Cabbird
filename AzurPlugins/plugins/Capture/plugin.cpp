@@ -32,6 +32,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <set>
 #include <mutex>
 #include <span>
 #include <string>
@@ -55,7 +56,7 @@ constexpr bool kRoute = false;
 constexpr std::string_view kContract = "azur.capture.v1", kId = "azur.capture", kName = "SS_Capture",
                            kConfigId = "capture-settings", kWindowId = "azur-capture";
 #endif
-constexpr std::string_view kVersion = "0.3.0";
+constexpr std::string_view kVersion = "0.3.10";
 constexpr int kSpotMode = 5;
 constexpr std::size_t kMaximumTargets = 40;
 constexpr std::size_t kNameBytes = 64;
@@ -114,14 +115,22 @@ struct Settings {
     int mapUnfilled{0};
     int requireCatchable{0};
     int muteToasts{1};
+    int hideDamageText{1};  // the game's own damage number block, on while running
     int killOthers{0};
     int killSkipUnfilled{1};
     int skipSpecial{0};
-    int killHits{3};
+    int killHits{10};  // hits per kill tick (each is a real, server-settled hit)
     float killRadius{20.f};
     int killOnFull{0};
     int respawnSeconds{600};
     int spotSettleSeconds{10};
+    // After landing at a stop, scans that started earlier than this never count as "nothing here";
+    // slower PCs stream monsters in later.
+    float spotLandSeconds{2.0f};
+    // Scan load, both adjustable since PCs differ: the most game-thread time one scan step may take
+    // (ms per tick), and the pause between two full route scans (s).
+    float scanBudgetMs{2.0f};
+    float scanGapSeconds{0.5f};
     int spotRadius{30};
     int resumeTimer{1};
     std::vector<std::string> targets;      // capture list
@@ -141,8 +150,8 @@ struct Settings {
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, mode, purpose, radius, waitSeconds, weakenBoss, hpPercent, allowUnknown,
                                                 ball, allowedBalls, tpDelay, capDelay, skipAir, skipBoss, pointOnce,
                                                 livePoints, killNonSpecial, killDexFull, mapUnfilled, requireCatchable,
-                                                muteToasts, killOthers, killSkipUnfilled, skipSpecial, killHits,
-                                                killRadius, killOnFull, respawnSeconds, spotSettleSeconds, spotRadius,
+                                                muteToasts, hideDamageText, killOthers, killSkipUnfilled, skipSpecial, killHits,
+                                                killRadius, killOnFull, respawnSeconds, spotSettleSeconds, spotLandSeconds, scanBudgetMs, scanGapSeconds, spotRadius,
                                                 resumeTimer, targets, killTargets, spots, routeMode, routeFamily, routeFamilies,
                                                 routeElement, routeKinds, routeLine, routeTargets, routeAction)
 
@@ -161,10 +170,11 @@ Json Schema() {
         {"tpDelay", NumberSchema(0, 15)}, {"capDelay", NumberSchema(0, 60)}, {"skipAir", ToggleSchema()},
         {"skipBoss", ToggleSchema()}, {"pointOnce", ToggleSchema()}, {"livePoints", ToggleSchema()},
         {"killNonSpecial", ToggleSchema()}, {"killDexFull", ToggleSchema()}, {"mapUnfilled", ToggleSchema()},
-        {"requireCatchable", ToggleSchema()}, {"muteToasts", ToggleSchema()}, {"killOthers", ToggleSchema()},
-        {"killSkipUnfilled", ToggleSchema()}, {"skipSpecial", ToggleSchema()}, {"killHits", IntegerSchema(1, 10)},
+        {"requireCatchable", ToggleSchema()}, {"muteToasts", ToggleSchema()}, {"hideDamageText", ToggleSchema()}, {"killOthers", ToggleSchema()},
+        {"killSkipUnfilled", ToggleSchema()}, {"skipSpecial", ToggleSchema()}, {"killHits", IntegerSchema(1, 64)},
         {"killRadius", NumberSchema(5, 60)}, {"killOnFull", ToggleSchema()}, {"respawnSeconds", IntegerSchema(0, 7200)},
-        {"spotSettleSeconds", IntegerSchema(2, 60)}, {"spotRadius", IntegerSchema(5, 500)},
+        {"spotSettleSeconds", IntegerSchema(2, 60)}, {"spotLandSeconds", NumberSchema(0, 15)},
+        {"scanBudgetMs", NumberSchema(0.5, 10)}, {"scanGapSeconds", NumberSchema(0, 5)}, {"spotRadius", IntegerSchema(5, 500)},
         {"resumeTimer", ToggleSchema()},
         {"targets", {{"type", "array"}, {"maxItems", kMaximumTargets},
                      {"items", {{"type", "string"}, {"minLength", 1}, {"maxLength", kNameBytes}}}}},
@@ -179,15 +189,16 @@ Json Schema() {
 
 bool Valid(const Settings& s) {
     const auto toggles = {s.weakenBoss, s.allowUnknown, s.skipAir, s.skipBoss, s.pointOnce, s.livePoints,
-                          s.killNonSpecial, s.killDexFull, s.mapUnfilled, s.requireCatchable, s.muteToasts,
+                          s.killNonSpecial, s.killDexFull, s.mapUnfilled, s.requireCatchable, s.muteToasts, s.hideDamageText,
                           s.killOthers, s.killSkipUnfilled, s.skipSpecial, s.killOnFull, s.resumeTimer,
                           s.routeLine, s.routeTargets};
     if (!std::all_of(toggles.begin(), toggles.end(), Toggle)) return false;
     if (std::find(kModes.begin(), kModes.end(), s.mode) == kModes.end()) return false;
     if (!Range(s.radius, 5, 120) || s.waitSeconds < 1 || s.waitSeconds > 30 || !Range(s.hpPercent, 5, 60) ||
         s.ball > 99999999 || s.allowedBalls > 1023 || !Range(s.tpDelay, 0, 15) || !Range(s.capDelay, 0, 60) ||
-        s.killHits < 1 || s.killHits > 10 || !Range(s.killRadius, 5, 60) || s.respawnSeconds < 0 ||
-        s.respawnSeconds > 7200 || s.spotSettleSeconds < 2 || s.spotSettleSeconds > 60 || s.spotRadius < 5 ||
+        s.killHits < 1 || s.killHits > 64 || !Range(s.killRadius, 5, 60) || s.respawnSeconds < 0 ||
+        s.respawnSeconds > 7200 || s.spotSettleSeconds < 2 || s.spotSettleSeconds > 60 || !Range(s.spotLandSeconds, 0, 15) || !Range(s.scanBudgetMs, 0.5, 10) ||
+        !Range(s.scanGapSeconds, 0, 5) || s.spotRadius < 5 ||
         s.spotRadius > 500 || s.targets.size() > kMaximumTargets || s.spots.size() > kMaximumSpots ||
         s.routeMode < 0 || s.routeMode > 2 || s.routeFamily < -1 || s.routeFamily > 100000 || s.routeElement < 0 ||
         s.routeElement > 9 || s.routeKinds < 1 || s.routeKinds > 15 || s.purpose < 0 || s.purpose > 1 ||
@@ -297,7 +308,10 @@ struct Context {
     std::int32_t collision_mask{-1};
     azur::KiboCatalog catalog;                              // immutable after Load
     std::unordered_map<std::string, std::string> zh_of_ja;  // immutable after Load
-    std::string token;                                      // marks the Lua state this load has fed
+    std::unordered_map<std::string, std::string> ja_of_zh;  // immutable after Load
+    // Catalog name (Japanese or Chinese) -> species ids (the game's pet id), immutable after Load.
+    std::unordered_map<std::string, std::vector<std::int32_t>> species_of_name;
+    std::string token;                                     // marks the Lua state this load has fed
     std::string title;
 
     // Render-owned.
@@ -346,6 +360,14 @@ struct Context {
     std::string static_points, live_points, points_text, points_error;
     std::size_t static_count{}, live_count{};
     int registry_ball{};
+    // Lua note() sequence already written to the Cabbird log (the UI keeps only the latest lines).
+    std::int64_t log_seq{};
+    // Game-thread cost of the Lua calls, written to the log once a minute while running.
+    struct Cost {
+        std::int64_t calls{}, total_us{}, max_us{};
+        void Add(std::int64_t us) { ++calls; total_us += us; max_us = std::max(max_us, us); }
+    } tick_cost, snapshot_cost;
+    Clock::time_point next_cost_log{};
 };
 
 void Log(Context& c, std::uint32_t level, std::string_view message) noexcept {
@@ -430,9 +452,47 @@ std::string BallsText(const Settings& s) {
     return text;
 }
 
-std::string TargetsText(const Settings& s) {
+// A list name plus its catalog name in the other language: the route planner writes Japanese names,
+// while the CN client shows Chinese ones (and the JP client Japanese), so a list must match both.
+std::vector<std::string> WithAliases(const Context& c, const std::vector<std::string>& names) {
+    std::vector<std::string> out;
+    const auto add = [&](const std::string& name) {
+        if (!name.empty() && std::find(out.begin(), out.end(), name) == out.end()) out.push_back(name);
+    };
+    for (const auto& name : names) {
+        add(name);
+        if (const auto zh = c.zh_of_ja.find(name); zh != c.zh_of_ja.end()) add(zh->second);
+        if (const auto ja = c.ja_of_zh.find(name); ja != c.ja_of_zh.end()) add(ja->second);
+    }
+    return out;
+}
+
+// The capture and kill lists as species ids (as Cabbird RarityScan matches by the creature's own
+// identity rather than its name). A list name the catalog does not know stays a name-only entry.
+// Sets S.wantIds / S.killIds ({[id]=true}) and S.idNames (names that resolved to ids, which then
+// match only by id when the creature's id is readable).
+std::string ListIdsSource(const Context& c) {
+    std::set<std::string> resolved;
+    const auto ids = [&](const std::vector<std::string>& names) {
+        std::set<std::int32_t> found;
+        for (const auto& name : WithAliases(c, names)) {
+            const auto hit = c.species_of_name.find(name);
+            if (hit == c.species_of_name.end()) continue;
+            resolved.insert(name);
+            found.insert(hit->second.begin(), hit->second.end());
+        }
+        std::string out = "{";
+        for (const auto id : found) out += "[" + std::to_string(id) + "]=true,";
+        return out + "}";
+    };
+    std::string out = "S.wantIds=" + ids(c.s.targets) + " S.killIds=" + ids(c.s.killTargets) + " S.idNames={";
+    for (const auto& name : resolved) out += "[" + Quote(name) + "]=true,";
+    return out + "} ";
+}
+
+std::string TargetsText(const Context& c) {
     std::string text;
-    for (const auto& name : s.targets) {
+    for (const auto& name : WithAliases(c, c.s.targets)) {
         if (!text.empty()) text += '\n';
         text += name;
     }
@@ -520,7 +580,7 @@ struct Inputs {
 
 Inputs MakeInputs(Context& c, std::int32_t world, bool for_mode) {
     Inputs in;
-    in.sent_targets = TargetsText(c.s);
+    in.sent_targets = TargetsText(c);
     in.sent_points = for_mode && SpotLike(Mode(c)) ? SpotsText(c, world) : c.points_text;
     if (!c.lua_synced) {
         in.prefix = "local S = rawget(_G, '__azur_capture') S.azurToken = '" + c.token + "' ";
@@ -546,8 +606,10 @@ std::string TickSource(Context& c, const Inputs& in, std::int32_t world, Clock::
     const auto& s = c.s;
     // The kill list goes in before every tick; a kibo that keeps failing capture is given up, never
     // killed (only the kill list kills).
-    std::string out = in.prefix + "S.captureOnly=true S.killWanted={";
-    for (const auto& name : s.killTargets) out += Quote(name) + ",";
+    std::string out = in.prefix + "S.captureOnly=true S.spotLandSeconds=" + Fixed(s.spotLandSeconds, 1) +
+                      " S.hideDamage=" + Bool(s.hideDamageText) + " S.scanBudget=" + Fixed(s.scanBudgetMs / 1000.0, 4) + " S.scanGap=" + Fixed(s.scanGapSeconds, 2) +
+                      " " + ListIdsSource(c) + "S.killWanted={";
+    for (const auto& name : WithAliases(c, s.killTargets)) out += Quote(name) + ",";
     out += "} return S.tick(";
     const auto add = [&](std::string_view value) { out += value; out += ','; };
     add(std::to_string(Mode(c)));
@@ -772,7 +834,7 @@ void CaptureTick(Context& c, const azur::Managed& m, std::int32_t world, Clock::
     if (now < c.round_wait_until) {
         const auto left = std::chrono::duration_cast<std::chrono::seconds>(c.round_wait_until - now).count();
         c.local.phase = "wait";
-        c.local.status = c.w.Format("status.round_wait", "Round finished; next round in {0}:{1}",
+        c.local.status = c.w.Format("status.round_wait", "Round finished; next round in {0}:{1} (the respawn interval counts from the start of the round)",
                                     {std::to_string(left / 60), (left % 60 < 10 ? "0" : "") + std::to_string(left % 60)});
         c.next_tick = now + 1s;
         return;
@@ -797,6 +859,7 @@ void CaptureTick(Context& c, const azur::Managed& m, std::int32_t world, Clock::
         return;
     }
     Accept(c, in);
+    c.tick_cost.Add(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count());
     // Watchdog (Kibo): a tick over 2 s means a scan held the game thread; pause, and stop after three.
     const auto cost = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started).count();
     if (cost > 2000) {
@@ -816,6 +879,39 @@ void CaptureTick(Context& c, const azur::Managed& m, std::int32_t world, Clock::
 
 // ---------------------------------------------------------------------------------------------
 // Game: snapshot for the window
+
+const Json& Array(const Json& j, const char* key);
+
+// Writes the Lua log lines added since the last snapshot to the Cabbird runtime log on disk
+// (logs/cabbird-runtime.jsonl), oldest first, so a whole run can be reviewed afterwards.
+void ForwardLog(Context& c, const Json& document) {
+    const auto seq = document.value("logSeq", std::int64_t{0});
+    const auto& lines = Array(document, "log");
+    // A reloaded Lua module restarts its sequence from zero.
+    const auto fresh = seq >= c.log_seq ? seq - c.log_seq : seq;
+    c.log_seq = seq;
+    const auto count = static_cast<std::size_t>(std::min<std::int64_t>(fresh, static_cast<std::int64_t>(lines.size())));
+    for (std::size_t i = count; i-- > 0;)
+        if (lines[i].is_string()) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, std::string(kName) + ": " + lines[i].get<std::string>());
+}
+
+std::string CostText(const Context::Cost& cost) {
+    if (cost.calls == 0) return "0";
+    return std::to_string(cost.calls) + " x " + Fixed(static_cast<double>(cost.total_us) / cost.calls / 1000.0, 2) +
+           " ms, max " + Fixed(static_cast<double>(cost.max_us) / 1000.0, 1) + " ms";
+}
+
+// One line a minute: how long the state machine and the window snapshot held the game thread.
+void LogCost(Context& c, const azur::Managed& m) {
+    Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, std::string(kName) + ": perf tick " + CostText(c.tick_cost) +
+                                               "; snapshot " + CostText(c.snapshot_cost));
+    // The Lua side's own breakdown (slowest first), to see which step holds the game thread.
+    std::string report, error;
+    if (azur::LuaCall(m.Context(), c.bridge, "return __azur_capture.profReport()", report, error) && !report.empty())
+        Log(c, CABBIRD_CORE_LOG_LEVEL_V1_INFO, std::string(kName) + ": perf lua " + report);
+    c.tick_cost = {};
+    c.snapshot_cost = {};
+}
 
 void Snapshot(Context& c, const azur::Managed& m, std::int32_t world, Clock::time_point now) {
     if (!c.running) RefreshPoints(c, m, world, now);
@@ -839,6 +935,7 @@ void Snapshot(Context& c, const azur::Managed& m, std::int32_t world, Clock::tim
     Accept(c, in);
     auto document = Json::parse(text, nullptr, false);
     if (!document.is_object()) return;
+    ForwardLog(c, document);
     std::string records;
     if (azur::LuaCall(m.Context(), c.bridge, "return __azur_capture.exportSpecialRecords()", records, error)) {
         Json list = Json::array();
@@ -981,6 +1078,9 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV1* api) noex
             c.running = true;
             c.next_tick = now;
             c.slow_ticks = 0;
+            c.tick_cost = {};
+            c.snapshot_cost = {};
+            c.next_cost_log = now + 60s;
             c.local.error.clear();
         } else if (!want && c.running) {
             StopCapture(c, m);
@@ -992,8 +1092,14 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV1* api) noex
         const bool visible = NowMs() - c.drawn_at.load() < 1000;
         if (visible && now >= c.next_snapshot) {
             c.next_snapshot = now + 500ms;
+            const auto started = Clock::now();
             try { Snapshot(c, m, world, now); }
             catch (const std::exception& error) { c.local.error = error.what(); }
+            c.snapshot_cost.Add(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count());
+        }
+        if (c.running && now >= c.next_cost_log) {
+            if (c.next_cost_log != Clock::time_point{}) LogCost(c, m);
+            c.next_cost_log = now + 60s;
         }
         return Ok();
     } catch (...) {
@@ -1594,10 +1700,16 @@ void DrawSettings(Context& c, const Json& snap) {
         Text(c, c.w.Text("group.route", "Route and respawn (route mode)"));
         std::uint32_t respawn = static_cast<std::uint32_t>(s.respawnSeconds);
         c.ui->set_next_item_width(c.ui->user, 160);
-        c.ui->input_uint32(c.ui->user, StringView(c.w.Text("set.respawn_seconds", "Respawn wait after a round (s)")),
+        c.ui->input_uint32(c.ui->user, StringView(c.w.Text("set.respawn_seconds", "Respawn interval, counted from the start of each round (s)")),
                            &respawn, 30, 60);
         s.respawnSeconds = static_cast<int>(std::min<std::uint32_t>(respawn, 7200));
-        SliderInt(c, c.w.Text("set.spot_settle_seconds", "Wait for kibo to load (s)"), s.spotSettleSeconds, 2, 60);
+        SliderInt(c, c.w.Text("set.spot_settle_seconds", "Wait for kibo to load after arriving (s, all modes)"), s.spotSettleSeconds, 2, 60);
+        Slider(c, c.w.Text("set.spot_land_seconds", "Landing time before judging a stop (s, raise on slower PCs)"),
+               s.spotLandSeconds, 0, 15);
+        Slider(c, c.w.Text("set.scan_budget_ms", "Scan time per step (ms, lower if the game stutters)"),
+               s.scanBudgetMs, 0.5, 10);
+        Slider(c, c.w.Text("set.scan_gap_seconds", "Pause between two scans (s, raise if the game stutters)"),
+               s.scanGapSeconds, 0, 5);
         SliderInt(c, c.w.Text("set.spot_radius", "Point scan radius (m)"), s.spotRadius, 5, 500);
         Check(c, c.w.Text("set.resume_timer", "Keep the round countdown when stopped"), s.resumeTimer);
         Wrapped(c, c.w.Text("set.spot_hint", "Stops already loaded around you are skipped when nothing is alive there; "
@@ -1656,12 +1768,13 @@ void DrawSettings(Context& c, const Json& snap) {
     Check(c, c.w.Text("set.kill_others", "Whole map: kill non-target, dex-full or non-special kibo"), s.killOthers);
     if (s.killOthers)
         Check(c, c.w.Text("set.kill_skip_unfilled", "Kill only kibo whose dex entry is full"), s.killSkipUnfilled);
-    SliderInt(c, c.w.Text("set.kill_hits", "Hits per kill"), s.killHits, 1, 10);
+    SliderInt(c, c.w.Text("set.kill_hits", "Hits per kill attack (higher deals more damage per attack)"), s.killHits, 1, 64);
     c.ui->separator(c.ui->user);
 
 
     Text(c, c.w.Text("group.other", "Other"));
     Check(c, c.w.Text("set.mute_toasts", "Mute game toast popups while capturing"), s.muteToasts);
+    Check(c, c.w.Text("set.hide_damage_text", "Hide damage numbers while running (restored on stop)"), s.hideDamageText);
 }
 
 void DrawRecords(Context& c, const Json& snap) {
@@ -1835,7 +1948,18 @@ CabbirdStatusV1 CABBIRD_CALL Load(const CabbirdHostApiV1* host, void** output) n
         c->published = c->settings;
         if (!c->catalog.Load()) Log(*c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "azur.capture kibo point table is empty");
         for (const auto& p : c->catalog.Points())
-            if (!p.name_ja.empty()) c->zh_of_ja.emplace(p.name_ja, p.name_zh);
+            if (!p.name_ja.empty() && !p.name_zh.empty()) {
+                c->zh_of_ja.emplace(p.name_ja, p.name_zh);
+                c->ja_of_zh.emplace(p.name_zh, p.name_ja);
+            }
+        for (const auto& p : c->catalog.Points()) {
+            if (p.species <= 0) continue;
+            for (const auto* name : {&p.name_ja, &p.name_zh}) {
+                if (name->empty()) continue;
+                auto& list = c->species_of_name[*name];
+                if (std::find(list.begin(), list.end(), p.species) == list.end()) list.push_back(p.species);
+            }
+        }
         c->token = std::to_string(GetTickCount64());
         c->title = c->w.Text("window.title", kRoute ? "SS_RouteCapture" : "SS_Capture");
         const auto cleanup = c->lifecycle->register_stop_cleanup(c->lifecycle->user, Cleanup, c.get(), &c->cleanup);
