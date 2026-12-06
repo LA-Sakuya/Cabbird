@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "game": "ap",
+  "module": "GameAssembly.dll",
+  "section": "il2cpp",
+  "contract": "azur.route-capture.v1",
+  "layout": {
+    "collisionMask": 2101249
+  },
+  "symbols": []
+}
