@@ -4,7 +4,7 @@
   "name": "SS_Combat",
   "author": "Azur",
   "license": "AGPL-3.0-only",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Combat ported from Kibo: god mode, stealth, multi-hit through the game's own damage execution, no skill cooldown with full charges and energy, and Kibo's kill aura through the game's Lua VM.",
   "entry": "plugin.dll",
   "api": {

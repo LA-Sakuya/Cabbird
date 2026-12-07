@@ -1012,7 +1012,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("azur.combat"), StringView("SS_Combat"), StringView("Azur"), StringView("0.3.1"),
+          StringView("azur.combat"), StringView("SS_Combat"), StringView("Azur"), StringView("0.3.2"),
           Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }

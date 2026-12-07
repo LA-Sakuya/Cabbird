@@ -4,7 +4,7 @@
   "name": "SS_AutoCollect",
   "author": "Azur",
   "license": "AGPL-3.0-only",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Ground teleport from one chest, collectible, kibo egg or oculus to the next, with Kibo's range pickup and kill aura running on the way.",
   "entry": "plugin.dll",
   "api": {

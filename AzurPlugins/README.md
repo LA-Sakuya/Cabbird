@@ -33,7 +33,7 @@
 - 目标：按类别勾选（宝箱、采集物、奇波蛋、星瞳等），每次前往最近的未访问目标，包括每日随机刷新的宝箱。
 - 奇波蛋：使用服务器的动态对象列表判断哪些刷新位置当前有蛋，空位置直接跳过。
 - 范围采集：到站后自动拾取范围内的采集物和宝箱。
-- 杀戮光环：可调半径、每轮目标数、间隔和单个目标的最大伤害段数；闪光和特殊个体默认不打。
+- 杀戮光环：可调半径、每轮目标数、间隔和单个目标的最大伤害段数；闪光、特殊个体和稀有种（奇波阶别 8 以上）默认不打。
 - 宝箱怪（ミミック）忽略。
 
 > **已知问题**：奇波蛋和每日宝箱可能存在问题（可能前往已经没有蛋的位置、漏掉部分蛋，或无法打开每日随机宝箱）。
@@ -52,14 +52,26 @@
 - 隐身：敌人不主动发现角色。
 - 倍攻：每次命中的总段数可调（1～1024），额外段与原伤害相同，不改单段数值（Hook 游戏自身的伤害执行，入口地址由 `profile/` 校验）。
 - 技能无冷却：清除技能冷却，充能次数和能量保持满值。
-- 杀戮光环：可调半径、每轮目标数、间隔和单个目标的最大伤害段数；闪光和特殊个体默认不打。
+- 杀戮光环：可调半径、每轮目标数、间隔和单个目标的最大伤害段数；闪光、特殊个体和稀有种（奇波阶别 8 以上）默认不打。
+
+### SS_传送（SS_Teleport）
+
+- 坐标传送（可贴地）、保存当前位置为传送点；贴地传送会等待地形加载后落地。
+- 地图传送：打开大地图，鼠标指向目的地后按热键传送。
+- 自动探索：依次前往传送点、星瞳、宝箱、解谜、书籍与语音，可只解锁传送点，完成后可领取探索奖励。
+- 雷达：检索全图的野生奇波蛋和闪光/异色奇波，可传送到最近结果；传送巡查会依次经过本图的敌对奇波区域，让远处的特殊奇波同步后再检索。
+- 奇波遍历：按族、系别或整张地图规划刷新点路线，手动或自动逐点传送，可定时重复。
+- 任务传送：传送到当前追踪任务的位置。
+- 采集目标：按宝箱、解谜与星瞳、采集物、奇波蛋、怪物、传送点等分类逐个传送，可自动遍历。
+- 坐标轮询：按顺序循环传送到一组自定义坐标。
 
 ## 直接使用
 
-仓库根目录的 `plugins/RouteCapture/`、`plugins/AutoCollect/`、`plugins/Combat/` 和 `plugins/AutoMill/` 是编译好的插件包（manifest、plugin.dll、locales、profile）。
+仓库根目录的 `plugins/RouteCapture/`、`plugins/AutoCollect/`、`plugins/Combat/`、`plugins/Teleport/` 和 `plugins/AutoMill/` 是编译好的插件包（manifest、plugin.dll、locales、profile）。
 把需要的文件夹复制到 `<Cabbird 目录>\Cabbird\plugins\` 下，在插件管理器里启用即可。
 
 - SS_路线捕捉 请勿与 Kibo / RarityScan 的捕捉、其他奇波路线插件或杀戮光环同时运行。
+- SS_传送 的自动探索、遍历、轮询会持续传送角色，请勿与 SS_路线捕捉、SS_自动采集 同时运行。
 - SS_自动采集 和 SS_战斗 都带杀戮光环，同一时间只开其中一个，也不要与 Kibo、Cabbird KillAura 等其他杀戮光环同时开启。
 
 ## 源码目录（AzurPlugins/）
@@ -71,9 +83,10 @@
 | `plugins/AutoCollect/` | 包：manifest、locales、profile、UI 需求文档；`plugin.cpp` 以 `AZUR_FARM_COLLECT` 编译共享源码 `plugins/Farm/farm.inc` |
 | `plugins/Farm/` | 采集共享源码与源文案目录 `locales/zh-CN.json` |
 | `plugins/Combat/` | 包与源码：无敌、隐身、倍攻、技能无冷却、杀戮光环；倍攻的 Hook 入口在 `profile/compatibility.profile.json` |
+| `plugins/Teleport/` | 包与源码：坐标/传送点/地图传送、自动探索、雷达与巡查、奇波遍历、任务传送、采集目标、坐标轮询 |
 | `plugins/AutoMill/` | 包与源码：石磨自动制作与领取、家园物品列表 |
 | `common/` | 公共静态库：Lua 桥（经游戏 xLua 执行）、IL2CPP 托管调用、贴地传送、刷新点目录 |
-| `common/lua/` | 嵌入插件的 Lua 模块：`capture.lua`、`capture_points.lua`（捕捉），`collect.lua`、`egg_points.lua`、`pickup.lua`（采集），`aura.lua`（杀戮光环，采集与战斗共用），`mill.lua`（石磨） |
+| `common/lua/` | 嵌入插件的 Lua 模块：`capture.lua`、`capture_points.lua`（捕捉），`collect.lua`、`egg_points.lua`、`pickup.lua`（采集），`aura.lua`（杀戮光环，采集与战斗共用），`exploration.lua`、`tasks.lua`、`utilities.lua`（传送），`mill.lua`（石磨） |
 | `common/data/kibo_points.tsv` | 奇波刷新点目录，由 `tools/gen_kibo_points.py` 从解包的游戏数据生成 |
 | `common/data/home_items.tsv` | 家园物品名称与 ID，由 `tools/gen_home_items.py` 从解包的游戏数据生成 |
 | `tools/` | 文案同步、文案键检查、Lua 语法检查、刷新点与奇波蛋位置生成脚本 |
@@ -84,7 +97,7 @@
 
 ```powershell
 cmake -S AzurPlugins -B AzurPlugins/.build
-cmake --build AzurPlugins/.build --config RelWithDebInfo --target azur_route_capture azur_auto_collect azur_combat azur_auto_mill
+cmake --build AzurPlugins/.build --config RelWithDebInfo --target azur_route_capture azur_auto_collect azur_combat azur_teleport azur_auto_mill
 ```
 
 产物在 `AzurPlugins/.build/packages/<包名>/`，使用时不需要 `plugin.lib`、`plugin.exp`、`.pdb`。

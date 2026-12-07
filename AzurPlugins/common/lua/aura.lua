@@ -101,6 +101,38 @@ local function blockedMonster(pet, config, name)
   return false
 end
 
+-- Rare species (pet table petrare >= 8: 星云伊欧, 绒心布里尼, 阿玛尔蒂亚, 柯瑞夏 ...) carry no shiny flags,
+-- so they are protected like special individuals: skipped unless "kill colorful" is on.
+local RARE_MIN = 8
+local rareByConfig = {}
+local function rareMonster(d)
+  local config = 0
+  pcall(function() config = tonumber(d.configId) or 0 end)
+  local cached = rareByConfig[config]
+  if cached ~= nil then return cached end
+  local rare = false
+  pcall(function()
+    local T = CS.Azur.Gameplay.Table
+    local pet = 0
+    pcall(function() pet = tonumber(d.config.petId) or 0 end)
+    if pet <= 0 and config > 0 then
+      local enemy = T.TDEnemyTable.GetData(config, false)
+      if not enemy then
+        local pack = T.TDEnemyPackTable.GetData(config, false)
+        local enemyId = pack and tonumber(pack.enemyId) or 0
+        if enemyId > 0 then enemy = T.TDEnemyTable.GetData(enemyId, false) end
+      end
+      pet = enemy and tonumber(enemy.petId) or 0
+    end
+    if pet > 0 then
+      local row = T.TDPetTable.GetData(pet, false)
+      rare = row ~= nil and (tonumber(row.petrare) or 0) >= RARE_MIN
+    end
+  end)
+  if config > 0 then rareByConfig[config] = rare end
+  return rare
+end
+
 function S.pass(radius, maxTargets, killFlash, killColorful, maxHits)
   local okAll, ret = pcall(function()
     S.killFlash = (tonumber(killFlash) or 0) == 1
@@ -144,6 +176,7 @@ function S.pass(radius, maxTargets, killFlash, killColorful, maxHits)
       if stype == 1 or stype == 3 or stype == 4 or stype == 5 then
         if colorful == 0 then colorful = stype end
       end
+      if special == 0 and rareMonster(d) then special = 1 end
       return flash, colorful, special
     end
 

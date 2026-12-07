@@ -50,12 +50,12 @@ using namespace std::chrono_literals;
 
 #if defined(AZUR_FARM_COLLECT)
 constexpr bool kCollect = true;
-constexpr std::string_view kId = "azur.auto-collect", kName = "SS_AutoCollect", kVersion = "0.2.0";
+constexpr std::string_view kId = "azur.auto-collect", kName = "SS_AutoCollect", kVersion = "0.2.1";
 constexpr std::string_view kContract = "azur.auto-collect.v1", kConfigId = "auto-collect-settings";
 constexpr std::string_view kWindowId = "azur-auto-collect", kLogTag = "azur.auto-collect";
 #else
 constexpr bool kCollect = false;
-constexpr std::string_view kId = "azur.kibo-route", kName = "SS_KiboRoute", kVersion = "0.2.0";
+constexpr std::string_view kId = "azur.kibo-route", kName = "SS_KiboRoute", kVersion = "0.2.1";
 constexpr std::string_view kContract = "azur.kibo-route.v1", kConfigId = "kibo-route-settings";
 constexpr std::string_view kWindowId = "azur-kibo-route", kLogTag = "azur.kibo-route";
 #endif
