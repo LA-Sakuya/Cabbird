@@ -7,10 +7,15 @@ if type(S) ~= "table" or S.ver ~= 3 then
 end
 S.recent = S.recent or {}
 S.refl = S.refl or {}
+S.locks = S.locks or {}
 
 local ELEMENT_ID = 705283724
 local RETRY_SECONDS = 0.25
 local MAX_BURST_HITS = 24   -- default hits per target per pass (callers may pass 1..64)
+-- "Keep 1 HP": the game's own HP lock (AliveProperty.AddLockHpData, percent in 1/10000),
+-- 1 = 0.01%, the smallest lock the game supports. Monsters with several HP bars (hpCount > 1) get the
+-- total-HP lock (lockTotalHp), otherwise the lock would hold the first bar
+local KEEP_PERCENT = 1
 
 local function now()
   local ok, v = pcall(function() return tonumber(CS.UnityEngine.Time.realtimeSinceStartup) end)
@@ -133,10 +138,40 @@ local function rareMonster(d)
   return rare
 end
 
-function S.pass(radius, maxTargets, killFlash, killColorful, maxHits)
+-- Remove every HP lock this aura added, so the monsters can die again
+local function unlockAll()
+  local EM = CS.Lens.Gameplay.Modules.BigWorld.EntityManager
+  for key, lock in pairs(S.locks) do
+    pcall(function()
+      local h = EM.GetEntity(lock.id)
+      if h and h:IsValid() and h.entity and h.entity.data and tostring(h.entity.data.UUID) == lock.uuid then
+        h.entity.data.aliveProperty:RemoveLockHpData(lock.lid)
+      end
+    end)
+    S.locks[key] = nil
+  end
+end
+
+local function multiBar(ap)
+  return (tonumber(ap.hpCount) or 0) > 1
+end
+
+local function keepFloor(ap)
+  local maxHp = tonumber(multiBar(ap) and ap.totalMaxHp or ap.maxHp) or 0
+  return math.ceil(maxHp * KEEP_PERCENT / 10000)
+end
+
+function S.pass(radius, maxTargets, killFlash, killColorful, maxHits, keepHp)
   local okAll, ret = pcall(function()
     S.killFlash = (tonumber(killFlash) or 0) == 1
     S.killColorful = (tonumber(killColorful) or 0) == 1
+    S.keepHp = (tonumber(keepHp) or 0) == 1
+    if not S.keepHp and next(S.locks) ~= nil then unlockAll() end
+    -- Forget locks on monsters that died or streamed out
+    for key, lock in pairs(S.locks) do
+      local h = CS.Lens.Gameplay.Modules.BigWorld.EntityManager.GetEntity(lock.id)
+      if not (h and h:IsValid()) then S.locks[key] = nil end
+    end
     radius = tonumber(radius) or 25
     maxTargets = tonumber(maxTargets) or 8
     if radius < 1 then radius = 1 end
@@ -282,8 +317,13 @@ function S.pass(radius, maxTargets, killFlash, killColorful, maxHits)
         if d2 > r2 then return end
         local hp = hpSnapshot(d, MFU)
         if hp.hp <= 0 and hp.total_hp <= 0 and hp.hp_index <= 0 then return end
-        cands[#cands + 1] = {id = id, uuid = tostring(d.UUID),
-                             key = tostring(id) .. ":" .. tostring(d.UUID), d2 = d2, hp = hp}
+        local key = tostring(id) .. ":" .. tostring(d.UUID)
+        -- Already locked and down to the kept HP: nothing left to do, leave room for other targets
+        local lock = S.locks[key]
+        if S.keepHp and lock and lock.total == multiBar(d.aliveProperty) and hp.hp <= keepFloor(d.aliveProperty) then
+          return
+        end
+        cands[#cands + 1] = {id = id, uuid = tostring(d.UUID), key = key, d2 = d2, hp = hp}
       end)
     end
     table.sort(cands, function(a, b) return a.d2 < b.d2 end)
@@ -304,6 +344,21 @@ function S.pass(radius, maxTargets, killFlash, killColorful, maxHits)
           if hp.hp <= 0 and hp.total_hp <= 0 and hp.hp_index <= 0 then return end
           selected = selected + 1
           S.recent[t.key] = nowT
+          local floor = 0
+          if S.keepHp then
+            local ap = d.aliveProperty
+            local total = multiBar(ap)
+            local lock = S.locks[t.key]
+            if lock and lock.total ~= total then
+              ap:RemoveLockHpData(lock.lid)
+              lock = nil
+            end
+            if not lock then
+              local lid = ap:AddLockHpData(KEEP_PERCENT, 10000, total)
+              S.locks[t.key] = {id = t.id, uuid = t.uuid, lid = lid, total = total}
+            end
+            floor = keepFloor(d.aliveProperty)
+          end
           local base = singleHit(h, 0)
           hit = hit + 1
           -- The formula estimate ignores defence and resistances, so plan half again as many hits
@@ -317,7 +372,7 @@ function S.pass(radius, maxTargets, killFlash, killColorful, maxHits)
             local _, dCur = entity(hCur)
             if not dCur or dCur.aliveState ~= alive.Alive or EM.IsEntityDead(t.id) then break end
             local hpCur = hpSnapshot(dCur, MFU)
-            if hpCur.hp <= 0 then break end
+            if hpCur.hp <= floor then break end
             singleHit(hCur, k)
             hit = hit + 1
           end
@@ -338,8 +393,151 @@ function S.pass(radius, maxTargets, killFlash, killColorful, maxHits)
   return "0|0|0|" .. tostring(ret or "pass_err"):gsub("[\r\n|]", " ")
 end
 
+-- Kibo ring against an NPC (ClientKiboDuelType.KiboRing_PVE only, never a mode with a real opponent):
+-- kill = hit every enemy kibo that is on the field with the aura's damage element until it dies;
+-- guard = lock the HP of our kibo on the field at 100% with the game's own HP lock.
+-- Both verified live 2026-12-07: the server settles the match as a win with rewards.
+local RING_PVE = 5
+local RING_REGULAR = 4            -- KiboDuelArenaStatus.KiboDuelArenaStatusRegular
+local DUEL_MAX_HITS = 64          -- upper bound for the per-pass hit setting
+S.duelGuards = S.duelGuards or {}
+
+local function enumInt(v)
+  local n = tonumber(v)
+  if n then return n end
+  local ok, iv = pcall(function() return tonumber(CS.System.Convert.ToInt32(v)) end)
+  return ok and iv or -1
+end
+
+local function releaseGuards()
+  local EM = CS.Lens.Gameplay.Modules.BigWorld.EntityManager
+  for key, lock in pairs(S.duelGuards) do
+    pcall(function()
+      local h = EM.GetEntity(lock.id)
+      if h and h:IsValid() and tostring(h.entity.data.UUID) == lock.uuid then
+        h.entity.data.aliveProperty:RemoveLockHpData(lock.lid)
+      end
+    end)
+    S.duelGuards[key] = nil
+  end
+end
+
+function S.duel(kill, guard, maxHits)
+  local okAll, ret = pcall(function()
+    kill = (tonumber(kill) or 0) == 1
+    maxHits = math.floor(tonumber(maxHits) or 24)
+    if maxHits < 1 then maxHits = 1 elseif maxHits > DUEL_MAX_HITS then maxHits = DUEL_MAX_HITS end
+    guard = (tonumber(guard) or 0) == 1
+    local BW = CS.Lens.Gameplay.Modules.BigWorld
+    local API = BW.KiboDuelAPI
+    if not guard and next(S.duelGuards) ~= nil then releaseGuards() end
+    if not (API.IsInKiBoArena() and enumInt(API.kiboDuelType) == RING_PVE) then
+      S.duelGuards = {}
+      return "idle|0|0|"
+    end
+    local EM = BW.EntityManager
+    if guard then
+      local own = API.GetKiboArenaSelfInFightEntityIds()
+      for i = 0, (own and own.Count or 0) - 1 do
+        local id = own[i]
+        local h = EM.GetEntity(id)
+        local d = h and h:IsValid() and h.entity and h.entity.data
+        if d then
+          local uuid = tostring(d.UUID)
+          local key = tostring(id) .. ":" .. uuid
+          if not S.duelGuards[key] then
+            S.duelGuards[key] = {id = id, uuid = uuid, lid = d.aliveProperty:AddLockHpData(10000, 10000, false)}
+          end
+        end
+      end
+    end
+    if not kill then return "run|0|0|" end
+    local refl = S.refl
+    if not refl.duelAccess then
+      xlua.private_accessible(API)
+      refl.duelAccess = true
+    end
+    local mgr = API.m_CurKiboDuelMgr
+    if not mgr then return "idle|0|0|" end
+    if not refl.duelMgrAccess then
+      xlua.private_accessible(mgr:GetType())
+      refl.duelMgrAccess = true
+    end
+    if enumInt(mgr.serverStatus) ~= RING_REGULAR then return "wait|0|0|" end
+    local me = EM.ControllingHeroEntity
+    if not (me and me:IsValid()) then return "wait|0|0|" end
+    local config = refl.skillConfig or BW.SkillConfigManager.GetElement(ELEMENT_ID)
+    if not (config and config.isValid) then return "wait|0|0|" end
+    refl.skillConfig = config
+    local pool = CS.Lens.Framework.ClassManager
+    local damageElemType = refl.damageElemType or typeof(BW.DamageElement)
+    refl.damageElemType = damageElemType
+    local defaultCollision = refl.defaultCollision or BW.AddElementStruct.DEFAULT.collisionInfo
+    refl.defaultCollision = defaultCollision
+    local gmVerifyType = CS.Protocal.Cs.SkillVerifyType.SkillVerifyTypeGM
+    local TimeUtility = CS.Azur.Gameplay.Core.Misc.TimeUtility
+    local alive = BW.EEntityAliveState
+    local MFU = CS.Lens.Gameplay.Utility.MyFloatUtility
+    local md = me.entity.data
+    local formula104 = refl.formula104 or BW.BattleConfigManager.elementFormulaConfig:GetId(104)
+    refl.formula104 = formula104
+
+    local ids = mgr:GetEnemyListEnitityId()
+    local list = {}
+    for i = 0, (ids and ids.Count or 0) - 1 do list[#list + 1] = ids[i] end
+    local hits, targets = 0, 0
+    for _, id in ipairs(list) do
+      local handle = EM.GetEntity(id)
+      local d = handle and handle:IsValid() and handle.entity and handle.entity.data
+      local hp = d and (tonumber(d.aliveProperty.hp) or 0) or 0
+      if d and d.aliveState == alive.Alive and hp > 0 then
+        targets = targets + 1
+        -- Like the aura: the first hit estimates one hit's damage (formula 104, ignores defence), then
+        -- plan half again as many hits as the remaining HP needs, capped by the per-pass setting
+        local want = maxHits
+        local n = 0
+        while n < want do
+          n = n + 1
+          local element = assert(pool.Get(damageElemType), "no_elem")
+          local handedOff = false
+          local ok, err = pcall(function()
+            element.isRemote = false; element.RemoveWhenSwitchClient = false
+            element.uniqueId = 0; element.parentUniqueId = 0
+            element:SetExecutor(me, handle, me, nil)
+            local verify = CS.CustomBattleVerifyInfo()
+            verify.skillVerifyType = gmVerifyType
+            verify.opTime = math.floor(TimeUtility.NowMillisecond) + n
+            parseElement(element, config, verify, refl)
+            element.numberLayers = 1
+            element:SetCurrentCollisionInfo(defaultCollision)
+            if n == 1 and formula104 then
+              local original = element.functionParams
+              if original and original.Count > 0 then
+                local b = toNumber(MFU, BW.FormulaUtility.Calculate(formula104, element, original, md, d, md))
+                if finite(b) and b > 0 then
+                  want = math.min(maxHits, math.ceil((hp + 1) / b * 1.5) + 1)
+                end
+              end
+            end
+            handedOff = true
+            handle.entity:Execute(element)
+          end)
+          if not handedOff then pool.Free(element) end
+          assert(ok, err)
+          hits = hits + 1
+        end
+      end
+    end
+    return string.format("run|%d|%d|", hits, targets)
+  end)
+  if okAll then return ret end
+  return "error|0|0|" .. tostring(ret or "duel_err"):gsub("[\r\n|]", " ")
+end
+
 function S.stop()
-  S.killFlash, S.killColorful = false, false
+  pcall(unlockAll)
+  pcall(releaseGuards)
+  S.killFlash, S.killColorful, S.keepHp = false, false, false
   S.recent, S.refl = {}, {}
   return "ok"
 end

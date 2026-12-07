@@ -50,8 +50,9 @@ constexpr std::string_view kBigWorld = "Lens.Gameplay.Modules.BigWorld";
 constexpr std::string_view kModule = "GameAssembly.dll";
 
 // Kibo battle_catalog / aura defaults and ranges.
-constexpr float kAuraRadius[]{1.0f, 200.0f}, kAuraInterval[]{0.2f, 2.0f};
+constexpr float kAuraRadius[]{1.0f, 200.0f}, kAuraInterval[]{0.2f, 2.0f}, kDuelInterval[]{0.2f, 2.0f};
 constexpr int kAuraTargets[]{1, 20};
+constexpr int kDuelHits[]{1, 64};
 
 struct Settings {
     int god{0};
@@ -65,11 +66,16 @@ struct Settings {
     float auraInterval{0.6f};
     int auraKillFlash{0};
     int auraKillColorful{0};
+    int auraKeepHp{0};
+    int duelKill{0};
+    int duelGuard{0};
+    int duelHits{24};
+    float duelInterval{0.5f};
     bool operator==(const Settings&) const = default;
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, god, stealth, multiHit, multiHitCount, noSkillCd, aura,
                                                 auraRadius, auraMaxTargets, auraInterval, auraKillFlash,
-                                                auraKillColorful)
+                                                auraKillColorful, auraKeepHp, duelKill, duelGuard, duelHits, duelInterval)
 
 Json Schema() {
     return ObjectSchema({{"god", ToggleSchema()}, {"stealth", ToggleSchema()}, {"multiHit", ToggleSchema()},
@@ -78,14 +84,18 @@ Json Schema() {
                          {"auraRadius", NumberSchema(kAuraRadius[0], kAuraRadius[1])},
                          {"auraMaxTargets", {{"type", "integer"}, {"minimum", kAuraTargets[0]}, {"maximum", kAuraTargets[1]}}},
                          {"auraInterval", NumberSchema(kAuraInterval[0], kAuraInterval[1])},
-                         {"auraKillFlash", ToggleSchema()}, {"auraKillColorful", ToggleSchema()}});
+                         {"auraKillFlash", ToggleSchema()}, {"auraKillColorful", ToggleSchema()},
+                         {"auraKeepHp", ToggleSchema()}, {"duelKill", ToggleSchema()}, {"duelGuard", ToggleSchema()},
+                         {"duelHits", {{"type", "integer"}, {"minimum", kDuelHits[0]}, {"maximum", kDuelHits[1]}}},
+                         {"duelInterval", NumberSchema(kDuelInterval[0], kDuelInterval[1])}});
 }
 bool Valid(const Settings& s) {
     return Toggle(s.god) && Toggle(s.stealth) && Toggle(s.multiHit) && s.multiHitCount >= 1 &&
            s.multiHitCount <= kMaximumHits && Toggle(s.noSkillCd) && Toggle(s.aura) &&
            Range(s.auraRadius, kAuraRadius[0], kAuraRadius[1]) && s.auraMaxTargets >= kAuraTargets[0] &&
            s.auraMaxTargets <= kAuraTargets[1] && Range(s.auraInterval, kAuraInterval[0], kAuraInterval[1]) &&
-           Toggle(s.auraKillFlash) && Toggle(s.auraKillColorful);
+           Toggle(s.auraKillFlash) && Toggle(s.auraKillColorful) && Toggle(s.auraKeepHp) && Toggle(s.duelKill) && Toggle(s.duelGuard) && s.duelHits >= kDuelHits[0] && s.duelHits <= kDuelHits[1] &&
+           Range(s.duelInterval, kDuelInterval[0], kDuelInterval[1]);
 }
 
 // Value types passed by pointer under the x64 IL2CPP ABI; sizes are checked against live metadata.
@@ -125,7 +135,7 @@ struct DamageContract {
     std::int32_t alive_value{};
 };
 
-enum class Feature : std::size_t { God, Stealth, MultiHit, NoCd, Aura, Count };
+enum class Feature : std::size_t { God, Stealth, MultiHit, NoCd, Aura, Duel, Count };
 
 struct Context {
     explicit Context(const CabbirdHostApiV1* host) : text(host) {}
@@ -149,15 +159,20 @@ struct Context {
     // Render -> Game.
     std::atomic<bool> god{}, stealth{}, multi{};
     std::atomic<std::uint32_t> hits{3};
-    std::atomic<bool> no_cd{}, aura{}, aura_flash{}, aura_colorful{};
+    std::atomic<bool> no_cd{}, aura{}, aura_flash{}, aura_colorful{}, aura_keep{};
     std::atomic<float> aura_radius{25.0f};
     std::atomic<int> aura_targets{8}, aura_interval_ms{600};
+    std::atomic<bool> duel{}, duel_guard{};
+    std::atomic<int> duel_interval_ms{500}, duel_max_hits{24};
 
     // Game -> Render, guarded by `lock`; render only try_locks.
     std::mutex lock;
     std::array<std::string, static_cast<std::size_t>(Feature::Count)> errors;
     std::atomic<std::uint64_t> extra_hits{};
     std::atomic<std::uint64_t> aura_hits{}, aura_kills{}, aura_skipped{}, aura_passes{};
+    enum class DuelState : int { Idle, Wait, Run };
+    std::atomic<DuelState> duel_state{DuelState::Idle};
+    std::atomic<std::uint64_t> duel_hits{}, duel_targets{};
 
     // Game-owned.
     Clock::time_point next_apply{};
@@ -173,8 +188,8 @@ struct Context {
     std::uintptr_t original{};
     CabbirdGenerationHandleV1 hook_handle{};
     std::atomic<DWORD> game_thread{};
-    bool due_apply{}, due_aura{};
-    Clock::time_point next_aura{};
+    bool due_apply{}, due_aura{}, due_duel{}, duel_active{};
+    Clock::time_point next_aura{}, next_duel{};
     azur::LuaBridge bridge;
     bool aura_active{};
     bool cd_bound{};
@@ -368,8 +383,9 @@ void AuraPass(Context& c, const azur::Managed& m) {
     azur::Require(c.bridge.Started(m.Context(), error), error.empty() ? "Lua runtime has not started" : error);
     azur::Require(azur::EnsureLuaModule(m.Context(), c.bridge, azur::LuaModule::Aura, error), error);
     char source[160];
-    std::snprintf(source, sizeof(source), "return __kibo_aura.pass(%.1f,%d,%d,%d)", c.aura_radius.load(),
-                  c.aura_targets.load(), c.aura_flash.load() ? 1 : 0, c.aura_colorful.load() ? 1 : 0);
+    std::snprintf(source, sizeof(source), "return __kibo_aura.pass(%.1f,%d,%d,%d,nil,%d)", c.aura_radius.load(),
+                  c.aura_targets.load(), c.aura_flash.load() ? 1 : 0, c.aura_colorful.load() ? 1 : 0,
+                  c.aura_keep.load() ? 1 : 0);
     azur::Require(azur::LuaCall(m.Context(), c.bridge, source, result, error), error);
     c.aura_active = true;
     c.aura_passes.fetch_add(1, std::memory_order_relaxed);
@@ -388,6 +404,35 @@ void AuraPass(Context& c, const azur::Managed& m) {
     c.aura_kills.fetch_add(number(parts[1]), std::memory_order_relaxed);
     c.aura_skipped.store(number(parts[2]), std::memory_order_relaxed);
     azur::Require(parts[3].empty(), "aura: " + parts[3]);
+}
+
+// Kibo ring against an NPC (aura.lua __kibo_aura.duel: "idle|wait|run|error" | hits | targets | error)
+void DuelPass(Context& c, const azur::Managed& m) {
+    std::string error, result;
+    azur::Require(c.bridge.Bind(m.Context(), error), error);
+    azur::Require(c.bridge.Started(m.Context(), error), error.empty() ? "Lua runtime has not started" : error);
+    azur::Require(azur::EnsureLuaModule(m.Context(), c.bridge, azur::LuaModule::Aura, error), error);
+    const bool kill = c.duel.load(), guard = c.duel_guard.load();
+    const std::string source = std::string("return __kibo_aura.duel(") + (kill ? "1" : "0") + "," + (guard ? "1" : "0") +
+                               "," + std::to_string(c.duel_max_hits.load()) + ")";
+    azur::Require(azur::LuaCall(m.Context(), c.bridge, source.c_str(), result, error), error);
+    c.duel_active = kill || guard;
+    std::array<std::string, 4> parts;
+    std::size_t index{}, start{};
+    for (std::size_t i = 0; i <= result.size() && index < parts.size(); ++i) {
+        if (i == result.size() || (result[i] == '|' && index + 1 < parts.size())) {
+            parts[index++] = result.substr(start, i - start);
+            start = i + 1;
+        }
+    }
+    const auto number = [](const std::string& text) -> std::uint64_t {
+        try { return text.empty() ? 0 : std::stoull(text); } catch (...) { return 0; }
+    };
+    azur::Require(parts[0] != "error", "duel: " + parts[3]);
+    c.duel_state.store(parts[0] == "run" ? Context::DuelState::Run
+                       : parts[0] == "wait" ? Context::DuelState::Wait : Context::DuelState::Idle);
+    c.duel_hits.fetch_add(number(parts[1]), std::memory_order_relaxed);
+    c.duel_targets.fetch_add(number(parts[2]), std::memory_order_relaxed);
 }
 
 void AuraStop(Context& c, const azur::Managed& m) {
@@ -714,6 +759,7 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV1* api) noex
             if (c.aura.load()) Step(c, Feature::Aura, [&] { AuraPass(c, m); });
             else Step(c, Feature::Aura, [&] { AuraStop(c, m); });
         }
+        if (c.due_duel) Step(c, Feature::Duel, [&] { DuelPass(c, m); });
         if (c.multi.load() && c.damage_native && !c.damage_ready && !c.damage_failed) {
             try {
                 BindDamageManaged(c, m);
@@ -744,9 +790,11 @@ void CABBIRD_CALL Update(void* raw, double) noexcept {
                           (multi && c.damage_native && !c.damage_ready && !c.damage_failed);
         c.due_apply = busy && now >= c.next_apply;
         c.due_aura = (c.aura.load() || c.aura_active) && now >= c.next_aura;
+        c.due_duel = (c.duel.load() || c.duel_guard.load() || c.duel_active) && now >= c.next_duel;
         if (c.due_apply) c.next_apply = now + kApplyInterval;
         if (c.due_aura) c.next_aura = now + std::chrono::milliseconds(c.aura_interval_ms.load());
-        if (c.due_apply || c.due_aura) {
+        if (c.due_duel) c.next_duel = now + std::chrono::milliseconds(c.duel_interval_ms.load());
+        if (c.due_apply || c.due_aura || c.due_duel) {
             const auto status = c.il2cpp->with_runtime(c.il2cpp->user, Work, &c);
             if (!Succeeded(status)) Log(c, CABBIRD_CORE_LOG_LEVEL_V1_WARNING, "azur.combat game callback: " + Detail(status));
         }
@@ -790,7 +838,12 @@ void Publish(Context& c) {
     c.aura_interval_ms.store(static_cast<int>(c.settings.auraInterval * 1000.0f + 0.5f));
     c.aura_flash.store(c.settings.auraKillFlash != 0);
     c.aura_colorful.store(c.settings.auraKillColorful != 0);
+    c.aura_keep.store(c.settings.auraKeepHp != 0);
     c.aura.store(c.settings.aura != 0);
+    c.duel_interval_ms.store(static_cast<int>(c.settings.duelInterval * 1000.0f + 0.5f));
+    c.duel.store(c.settings.duelKill != 0);
+    c.duel_guard.store(c.settings.duelGuard != 0);
+    c.duel_max_hits.store(c.settings.duelHits);
 }
 
 void DrawContent(Context& c) {
@@ -814,14 +867,15 @@ void DrawContent(Context& c) {
     if (s.multiHit) on.push_back(Format(t, "summary.multi", "Multi-hit ({0})", {std::to_string(s.multiHitCount)}));
     if (s.noSkillCd) on.push_back(t.Text("summary.nocd", "No CD"));
     if (s.aura) on.push_back(t.Text("summary.aura", "Aura"));
+    if (s.duelKill || s.duelGuard) on.push_back(t.Text("summary.duel", "Ring"));
     std::string summary;
     for (const auto& item : on) summary += (summary.empty() ? "● " : " · ") + item;
     wrapped(on.empty() ? t.Text("summary.off", "○ All off") : summary);
     if (ui->button_enabled(ui->user, StringView(t.Text("action.all_off", "Turn all off")), 0, 0, on.empty() ? 0 : 1)) {
-        s.god = s.stealth = s.multiHit = s.noSkillCd = s.aura = 0;
+        s.god = s.stealth = s.multiHit = s.noSkillCd = s.aura = s.duelKill = s.duelGuard = 0;
     }
     ui->same_line(ui->user, 0, -1);
-    text(Format(t, "summary.count", "{0}/5 on", {std::to_string(on.size())}));
+    text(Format(t, "summary.count", "{0}/6 on", {std::to_string(on.size())}));
     ui->separator(ui->user);
     if (!ui->begin_tab_bar(ui->user, StringView("combat-tabs"), 0)) return;
     if (ui->begin_tab_item(ui->user, StringView(t.Text("tab.buffs", "Always-on buffs")), nullptr, 0, 1)) {
@@ -873,12 +927,35 @@ void DrawContent(Context& c) {
         slider(t.Text("aura.targets", "Targets per pass"), "##aura-targets", targets, target_range);
         s.auraMaxTargets = static_cast<int>(targets + 0.5f);
         slider(t.Text("aura.interval", "Interval (s)"), "##aura-interval", s.auraInterval, kAuraInterval);
+        ui->checkbox(ui->user, StringView(t.Text("aura.keep_hp", "Leave 1 HP (stop at 0.01% of max HP)")), &s.auraKeepHp);
         ui->separator(ui->user);
         wrapped(t.Text("aura.danger", "▲ Dangerous: rare kibo are protected by default; ticking these hits them too"));
         ui->checkbox(ui->user, StringView(t.Text("aura.kill_flash", "Also hit shiny kibo")), &s.auraKillFlash);
         ui->checkbox(ui->user, StringView(t.Text("aura.kill_colorful", "Also hit colorful or special kibo")),
                      &s.auraKillColorful);
         error(Feature::Aura);
+        ui->separator(ui->user);
+        ui->checkbox(ui->user, StringView(t.Text("duel.enabled", "Kibo ring vs NPC: knock out every enemy kibo on the field")),
+                     &s.duelKill);
+        ui->checkbox(ui->user, StringView(t.Text("duel.guard", "Kibo ring vs NPC: our kibo on the field take no damage")),
+                     &s.duelGuard);
+        if (s.duelKill || s.duelGuard) {
+            switch (c.duel_state.load(std::memory_order_relaxed)) {
+            case Context::DuelState::Idle: wrapped(t.Text("duel.idle", "Not in a kibo ring match against an NPC")); break;
+            case Context::DuelState::Wait: wrapped(t.Text("duel.wait", "Waiting for the fight phase")); break;
+            case Context::DuelState::Run:
+                wrapped(Format(t, "duel.stats", "Hits {0}  enemies hit {1}",
+                               {std::to_string(c.duel_hits.load(std::memory_order_relaxed)),
+                                std::to_string(c.duel_targets.load(std::memory_order_relaxed))}));
+                break;
+            }
+        }
+        slider(t.Text("duel.interval", "Ring interval (s)"), "##duel-interval", s.duelInterval, kDuelInterval);
+        float duel_hits = static_cast<float>(s.duelHits);
+        const float duel_hit_range[2]{static_cast<float>(kDuelHits[0]), static_cast<float>(kDuelHits[1])};
+        slider(t.Text("duel.hits", "Most hits per enemy per pass"), "##duel-hits", duel_hits, duel_hit_range);
+        s.duelHits = static_cast<int>(duel_hits + 0.5f);
+        error(Feature::Duel);
         ui->end_tab_item(ui->user);
     }
     ui->end_tab_bar(ui->user);
@@ -1012,7 +1089,7 @@ CABBIRD_SDK_EXPORT CabbirdStatusV1 CABBIRD_CALL CabbirdPluginEntryV1(CabbirdPlug
     if (!d || d->struct_size < sizeof(*d) || d->api_major != CABBIRD_PLUGIN_API_V1_MAJOR)
         return {CABBIRD_STATUS_V1_INVALID_ARGUMENT, 0, {}};
     *d = {sizeof(*d), CABBIRD_PLUGIN_API_V1_MAJOR, CABBIRD_PLUGIN_API_V1_MINOR,
-          StringView("azur.combat"), StringView("SS_Combat"), StringView("Azur"), StringView("0.3.2"),
+          StringView("azur.combat"), StringView("SS_Combat"), StringView("Azur"), StringView("0.3.7"),
           Load, Start, Stop, Unload, Update, Draw};
     return Ok();
 }
