@@ -56,7 +56,7 @@ constexpr bool kRoute = false;
 constexpr std::string_view kContract = "azur.capture.v1", kId = "azur.capture", kName = "SS_Capture",
                            kConfigId = "capture-settings", kWindowId = "azur-capture";
 #endif
-constexpr std::string_view kVersion = "0.3.11";
+constexpr std::string_view kVersion = "0.4.1";
 constexpr int kSpotMode = 5;
 constexpr std::size_t kMaximumTargets = 40;
 constexpr std::size_t kNameBytes = 64;
@@ -81,6 +81,8 @@ constexpr StatusText kCardNames[] = {
     {"card.1000007", "Exquisite card"}, {"card.1000008", "Outstanding card"}, {"card.1000009", "Card 1000009"},
     {"card.1000091", "Prismatic card"}};
 static_assert(std::size(kCardNames) == kCardIds.size());
+// Cards the game can quick-produce (products 501001 / 501002 / 501003).
+constexpr std::array<std::uint32_t, 3> kCraftCards{1000001, 1000002, 1000007};
 
 constexpr std::array<int, 5> kModes{0, 1, 2, 5, 6};  // near, map, dex, spot, kill (capture.lua numbers)
 
@@ -120,6 +122,11 @@ struct Settings {
     int killSkipUnfilled{1};
     int skipSpecial{0};
     int killHits{10};  // hits per kill tick (each is a real, server-settled hit)
+    int captureLimit{0};  // successful captures per run before stopping on its own; 0 = no limit
+    int releaseWeak{0};   // release this run's captures that are not special and have no S+ aptitude
+    int craftAuto{0};     // quick-produce star knot cards when they run low
+    std::uint32_t craftItem{1000007};  // the card to produce (a quick-product recipe)
+    int craftBelow{100};  // produce when fewer than this many are left, up to this many
     float killRadius{20.f};
     int killOnFull{0};
     int respawnSeconds{600};
@@ -151,7 +158,8 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Settings, mode, purpose, radius,
                                                 ball, allowedBalls, tpDelay, capDelay, skipAir, skipBoss, pointOnce,
                                                 livePoints, killNonSpecial, killDexFull, mapUnfilled, requireCatchable,
                                                 muteToasts, hideDamageText, killOthers, killSkipUnfilled, skipSpecial, killHits,
-                                                killRadius, killOnFull, respawnSeconds, spotSettleSeconds, spotLandSeconds, scanBudgetMs, scanGapSeconds, spotRadius,
+                                                killRadius, killOnFull, respawnSeconds, spotSettleSeconds, spotLandSeconds, scanBudgetMs, scanGapSeconds, spotRadius, captureLimit,
+                                                releaseWeak, craftAuto, craftItem, craftBelow,
                                                 resumeTimer, targets, killTargets, spots, routeMode, routeFamily, routeFamilies,
                                                 routeElement, routeKinds, routeLine, routeTargets, routeAction)
 
@@ -171,7 +179,8 @@ Json Schema() {
         {"skipBoss", ToggleSchema()}, {"pointOnce", ToggleSchema()}, {"livePoints", ToggleSchema()},
         {"killNonSpecial", ToggleSchema()}, {"killDexFull", ToggleSchema()}, {"mapUnfilled", ToggleSchema()},
         {"requireCatchable", ToggleSchema()}, {"muteToasts", ToggleSchema()}, {"hideDamageText", ToggleSchema()}, {"killOthers", ToggleSchema()},
-        {"killSkipUnfilled", ToggleSchema()}, {"skipSpecial", ToggleSchema()}, {"killHits", IntegerSchema(1, 64)},
+        {"killSkipUnfilled", ToggleSchema()}, {"skipSpecial", ToggleSchema()}, {"killHits", IntegerSchema(1, 64)}, {"captureLimit", IntegerSchema(0, 9999)}, {"releaseWeak", ToggleSchema()}, {"craftAuto", ToggleSchema()},
+        {"craftItem", {{"enum", Json::array({1000001, 1000002, 1000007})}}}, {"craftBelow", IntegerSchema(1, 9999)},
         {"killRadius", NumberSchema(5, 60)}, {"killOnFull", ToggleSchema()}, {"respawnSeconds", IntegerSchema(0, 7200)},
         {"spotSettleSeconds", IntegerSchema(2, 60)}, {"spotLandSeconds", NumberSchema(0, 15)},
         {"scanBudgetMs", NumberSchema(0.5, 10)}, {"scanGapSeconds", NumberSchema(0, 5)}, {"spotRadius", IntegerSchema(5, 500)},
@@ -191,12 +200,13 @@ bool Valid(const Settings& s) {
     const auto toggles = {s.weakenBoss, s.allowUnknown, s.skipAir, s.skipBoss, s.pointOnce, s.livePoints,
                           s.killNonSpecial, s.killDexFull, s.mapUnfilled, s.requireCatchable, s.muteToasts, s.hideDamageText,
                           s.killOthers, s.killSkipUnfilled, s.skipSpecial, s.killOnFull, s.resumeTimer,
-                          s.routeLine, s.routeTargets};
+                          s.routeLine, s.routeTargets, s.releaseWeak, s.craftAuto};
     if (!std::all_of(toggles.begin(), toggles.end(), Toggle)) return false;
     if (std::find(kModes.begin(), kModes.end(), s.mode) == kModes.end()) return false;
     if (!Range(s.radius, 5, 120) || s.waitSeconds < 1 || s.waitSeconds > 30 || !Range(s.hpPercent, 5, 60) ||
         s.ball > 99999999 || s.allowedBalls > 1023 || !Range(s.tpDelay, 0, 15) || !Range(s.capDelay, 0, 60) ||
-        s.killHits < 1 || s.killHits > 64 || !Range(s.killRadius, 5, 60) || s.respawnSeconds < 0 ||
+        s.killHits < 1 || s.killHits > 64 || s.captureLimit < 0 || s.captureLimit > 9999 || s.craftBelow < 1 || s.craftBelow > 9999 ||
+        std::find(kCraftCards.begin(), kCraftCards.end(), s.craftItem) == kCraftCards.end() || !Range(s.killRadius, 5, 60) || s.respawnSeconds < 0 ||
         s.respawnSeconds > 7200 || s.spotSettleSeconds < 2 || s.spotSettleSeconds > 60 || !Range(s.spotLandSeconds, 0, 15) || !Range(s.scanBudgetMs, 0.5, 10) ||
         !Range(s.scanGapSeconds, 0, 5) || s.spotRadius < 5 ||
         s.spotRadius > 500 || s.targets.size() > kMaximumTargets || s.spots.size() > kMaximumSpots ||
@@ -337,6 +347,7 @@ struct Context {
     std::uint64_t revision{1};
     View view;
     std::atomic<bool> enabled{};
+    std::atomic<bool> stop_request{};  // the script asked to stop (capture limit); render clears enabled_ui
     std::atomic<std::int64_t> drawn_at{};
 
     // Game-owned.
@@ -606,7 +617,10 @@ std::string TickSource(Context& c, const Inputs& in, std::int32_t world, Clock::
     const auto& s = c.s;
     // The kill list goes in before every tick; a kibo that keeps failing capture is given up, never
     // killed (only the kill list kills).
-    std::string out = in.prefix + "S.captureOnly=true S.spotLandSeconds=" + Fixed(s.spotLandSeconds, 1) +
+    std::string out = in.prefix + "S.captureOnly=true S.captureLimit=" + std::to_string(s.captureLimit) +
+                      " S.releaseWeak=" + Bool(s.releaseWeak) + " S.craftAuto=" + Bool(s.craftAuto) +
+                      " S.craftItem=" + std::to_string(s.craftItem) + " S.craftBelow=" + std::to_string(s.craftBelow) +
+                      " S.spotLandSeconds=" + Fixed(s.spotLandSeconds, 1) +
                       " S.hideDamage=" + Bool(s.hideDamageText) + " S.scanBudget=" + Fixed(s.scanBudgetMs / 1000.0, 4) + " S.scanGap=" + Fixed(s.scanGapSeconds, 2) +
                       " " + ListIdsSource(c) + "S.killWanted={";
     for (const auto& name : WithAliases(c, s.killTargets)) out += Quote(name) + ",";
@@ -796,6 +810,14 @@ void Directive(Context& c, const azur::Managed& m, const std::string& directive,
     }
     if (d.starts_with("busy|")) {
         c.local.phase = "busy";
+        c.local.status = after(5);
+        return;
+    }
+    if (d.starts_with("stop|")) {
+        // The run reached its capture limit: stop here and keep the reason on screen.
+        c.stop_request.store(true);
+        c.enabled.store(false);
+        StopCapture(c, m);
         c.local.status = after(5);
         return;
     }
@@ -1073,7 +1095,7 @@ CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV1* api) noex
             try { Execute(c, m, command, now); }
             catch (const std::exception& error) { c.local.error = error.what(); }
         }
-        const bool want = c.enabled.load();
+        const bool want = c.enabled.load() && !c.stop_request.load();
         if (want && !c.running) {
             c.running = true;
             c.next_tick = now;
@@ -1313,6 +1335,9 @@ void DrawHeader(Context& c, const Json& snap) {
         }
         c.ui->end_table(c.ui->user);
     }
+    const int released = static_cast<int>(Num(stats, "released")), crafted = static_cast<int>(Num(stats, "crafted"));
+    if (released > 0 || crafted > 0)
+        Text(c, c.w.Format("stat.upkeep", "Released {0}  cards crafted {1}", {std::to_string(released), std::to_string(crafted)}));
     if (!v.error.empty()) Wrapped(c, "! " + v.error);
     c.ui->separator(c.ui->user);
 }
@@ -1721,6 +1746,13 @@ void DrawSettings(Context& c, const Json& snap) {
     Slider(c, c.w.Text("set.radius", "Search radius (m)"), s.radius, 5, 120);
     Slider(c, c.w.Text("set.tp_delay", "Wait after teleport (s)"), s.tpDelay, 0, 15);
     Slider(c, c.w.Text("set.cap_delay", "Delay between captures (s)"), s.capDelay, 0, 60);
+    {
+        std::uint32_t limit = static_cast<std::uint32_t>(s.captureLimit);
+        c.ui->set_next_item_width(c.ui->user, 160);
+        c.ui->input_uint32(c.ui->user, StringView(c.w.Text("set.capture_limit", "Captures per run before stopping (0 = no limit)")),
+                           &limit, 1, 10);
+        s.captureLimit = static_cast<int>(std::min<std::uint32_t>(limit, 9999));
+    }
     SliderInt(c, c.w.Text("set.wait_seconds", "Protocol reply timeout (s)"), s.waitSeconds, 1, 30);
     Check(c, c.w.Text("set.skip_air", "Skip airborne kibo (height difference over 12 m)"), s.skipAir);
     Check(c, c.w.Text("set.point_once", "Mark a point visited as soon as it is reached"), s.pointOnce);
@@ -1771,6 +1803,26 @@ void DrawSettings(Context& c, const Json& snap) {
     SliderInt(c, c.w.Text("set.kill_hits", "Hits per kill attack (higher deals more damage per attack)"), s.killHits, 1, 64);
     c.ui->separator(c.ui->user);
 
+
+    Text(c, c.w.Text("group.upkeep", "Release and card crafting"));
+    Check(c, c.w.Text("set.release_weak", "Release ordinary kibo caught this run"), s.releaseWeak);
+    Wrapped(c, c.w.Text("set.release_hint",
+                        "Only new non-special kibo with no S+ aptitude are released; this cannot be undone"));
+    Check(c, c.w.Text("set.craft_auto", "Craft star knot cards when they run low"), s.craftAuto);
+    if (s.craftAuto) {
+        Text(c, c.w.Text("set.craft_item", "Card to craft"));
+        for (std::size_t i = 0; i < kCraftCards.size(); ++i) {
+            if (i) SameLine(c);
+            if (Selected(c, CardName(c, kCraftCards[i]) + "##craft" + std::to_string(i), s.craftItem == kCraftCards[i]))
+                s.craftItem = kCraftCards[i];
+        }
+        std::uint32_t below = static_cast<std::uint32_t>(s.craftBelow);
+        c.ui->set_next_item_width(c.ui->user, 160);
+        c.ui->input_uint32(c.ui->user, StringView(c.w.Text("set.craft_below", "Craft when fewer than this many are left (fills up to it)")),
+                           &below, 10, 50);
+        s.craftBelow = static_cast<int>(std::clamp<std::uint32_t>(below, 1, 9999));
+    }
+    c.ui->separator(c.ui->user);
 
     Text(c, c.w.Text("group.other", "Other"));
     Check(c, c.w.Text("set.mute_toasts", "Mute game toast popups while capturing"), s.muteToasts);
@@ -1882,6 +1934,7 @@ void CABBIRD_CALL Draw(void* raw, const CabbirdUiServiceV1*) noexcept {
         if (!visible) return;
         c.drawn_at.store(NowMs());
         const auto before = c.settings;
+        if (c.stop_request.exchange(false)) c.enabled_ui = false;
         DrawContent(c);
         c.enabled.store(c.enabled_ui);
         if (!c.outbox.empty() || c.settings != before) {

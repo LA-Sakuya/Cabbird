@@ -397,8 +397,9 @@ local function isBossData(d)
 end
 
 -- 物种 ID：优先 config.petId，退化到敌人表/敌群表推导（野生怪常常没有 config.petId）
+-- 第二个返回值：敌人表里查到了这只怪（查到了但 petId 为 0 = 凶兽这类纯敌怪，不是奇波）
 local function resolvePetId(d)
-  local id = 0
+  local id, enemyKnown = 0, false
   pcall(function() id = tonumber(d.config and d.config.petId) or 0 end)
   if id <= 0 then pcall(function() id = tonumber(d.petId) or tonumber(d.petID) or tonumber(d.kiboId) or 0 end) end
   local configId = 0
@@ -407,7 +408,10 @@ local function resolvePetId(d)
     local tables = CS.Azur.Gameplay.Table
     pcall(function()
       local enemy = tables.TDEnemyTable and tables.TDEnemyTable.GetData(configId, false)
-      if enemy then id = tonumber(enemy.petId) or tonumber(enemy.petID) or tonumber(enemy.kiboId) or 0 end
+      if enemy then
+        enemyKnown = true
+        id = tonumber(enemy.petId) or tonumber(enemy.petID) or tonumber(enemy.kiboId) or 0
+      end
     end)
     if id <= 0 then
       pcall(function()
@@ -415,12 +419,33 @@ local function resolvePetId(d)
         local enemyId = pack and tonumber(pack.enemyId) or 0
         if enemyId > 0 then
           local enemy = tables.TDEnemyTable.GetData(enemyId, false)
-          if enemy then id = tonumber(enemy.petId) or tonumber(enemy.petID) or tonumber(enemy.kiboId) or 0 end
+          if enemy then
+            enemyKnown = true
+            id = tonumber(enemy.petId) or tonumber(enemy.petID) or tonumber(enemy.kiboId) or 0
+          end
         end
       end)
     end
   end
-  return id
+  return id, enemyKnown and id <= 0
+end
+
+-- 稀有种：奇波表 petrare（奇波阶别）8 以上，如 星云伊欧 / 绒心布里尼（9）、阿玛尔蒂亚 / 柯瑞夏（8）。
+-- 它们没有闪光/异色/星彩标记，但和特殊个体一样不杀、不放生、优先捕捉
+local RARE_MIN = 8
+local rareCache = {}
+local function petRare(petId)
+  petId = tonumber(petId) or 0
+  if petId <= 0 then return false end
+  local cached = rareCache[petId]
+  if cached ~= nil then return cached end
+  local rare = false
+  pcall(function()
+    local row = CS.Azur.Gameplay.Table.TDPetTable.GetData(petId, false)
+    rare = row ~= nil and (tonumber(row.petrare) or 0) >= RARE_MIN
+  end)
+  rareCache[petId] = rare
+  return rare
 end
 
 -- 图鉴 / 捕捉次数：多来源探测，未知返回 nil ----------------------------
@@ -627,11 +652,11 @@ local function entityStatic(id, d)
   local info = S.staticCache[id]
   if info and info.uuid == uuid then return info end
   local name, source, known = monsterName(d)
-  local petId = resolvePetId(d)
+  local petId, beast = resolvePetId(d)
   local configId = 0
   pcall(function() configId = tonumber(d.configId) or 0 end)
-  info = {uuid = uuid, name = name, source = source, known = known, pet_id = petId,
-          blocked = blockedMonster(petId, configId, name)}
+  info = {uuid = uuid, name = name, source = source, known = known, pet_id = petId, beast = beast,
+          rare = petRare(petId), blocked = blockedMonster(petId, configId, name)}
   S.staticCache[id] = info
   return info
 end
@@ -687,6 +712,7 @@ local function rowFromHandle(handle, origin, trusted, e, d, pos)
     special, catchable, boss = flags.special, flags.catchable, flags.boss
   else
     special = specialKind(d) or starKind(name) or (S.forcedSpecial and S.forcedSpecial[id])
+      or (info.rare and "稀有种") or nil
     catchable = tryCatchable(handle, entityManager().ControllingHeroEntity)
     boss = isBossData(d)
     S.flagsCache[id] = {special = special, catchable = catchable, boss = boss, at = tNow}
@@ -711,6 +737,7 @@ local function rowFromHandle(handle, origin, trusted, e, d, pos)
     boss = boss,
     special = special,
     catchable = catchable,
+    beast = info.beast and not catchable,   -- 凶兽：游戏也说不能星结的纯敌怪，任何模式都不抓
     dex = count,
     dex_source = countSource,
     hp = hp,
@@ -1516,7 +1543,7 @@ local function pickSpecial(radius)
   local best, bestDistance
   for _, row in ipairs(rows) do
     local key = row.uuid and ("e" .. tostring(row.uuid)) or nil
-    if row.special and not (key and S.visited[key]) and not (row.boss and S.skipBoss) then
+    if row.special and not row.beast and not (key and S.visited[key]) and not (row.boss and S.skipBoss) then
       if not bestDistance or (row.distance or 0) < bestDistance then best, bestDistance = row, row.distance or 0 end
     end
   end
@@ -1531,7 +1558,7 @@ local function pickUnfilled(radius, dexLimit, allowUnknown)
   local best, bestDistance
   for _, row in ipairs(rows) do
     local key = row.uuid and ("e" .. tostring(row.uuid)) or nil
-    if not entityBlocked(row) and not (row.boss and S.skipBoss) and not killListed(row.name, row.pet_id) then
+    if not entityBlocked(row) and not row.beast and not (row.boss and S.skipBoss) and not killListed(row.name, row.pet_id) then
       local open
       if row.dex ~= nil then open = row.dex < dexLimit
       else open = allowUnknown and true or false end
@@ -1584,7 +1611,7 @@ local function pickNear(radius, dexLimit, allowUnknown, weakenBoss)
   for _, row in ipairs(rows) do
     local entityKey = row.uuid and ("e" .. tostring(row.uuid)) or nil
     local untilTime = S.cooldown[row.uuid]
-    if entityBlocked(row) then
+    if entityBlocked(row) or row.beast then
       blocked = blocked + 1
     elseif row.boss and S.skipBoss then
       blocked = blocked + 1
@@ -1616,7 +1643,7 @@ local function pickNear(radius, dexLimit, allowUnknown, weakenBoss)
   for _, row in ipairs(rows) do
     local key = row.uuid and ("e" .. tostring(row.uuid)) or nil
     if (row.distance or 0) <= ARRIVE_RADIUS and not entityBlocked(row)
-       and not (row.boss and S.skipBoss) and not row.special and listOk(row) then
+       and not (row.boss and S.skipBoss) and not row.special and not row.beast and listOk(row) then
       local full = (not S.ignoreDex) and row.dex ~= nil and row.dex >= dexLimit
       if row.dex == nil and not allowUnknown then full = true end
       local untilTime = S.cooldown[row.uuid]
@@ -2265,6 +2292,238 @@ spotTick = profWrap("spotTick", spotTick)
 
 local installToastFilter
 
+-- ===== 自动放生 / 自动制卡 =====
+-- 放生只针对“本次开始运行后新进仓库的奇波”：开始时记下仓库里已有的 guid，之后新出现的才算本次捕捉到的。
+-- 放生条件：不是闪光/异色/星彩，六项资质（comprehension[].level 1~9 = F~SSS）没有一项达到 S（7）。
+-- 已锁定、喂过果子、绑角色、在岗（家园/牧场/展示台/坐骑轮盘）、游戏标记不能放生的一律保留；
+-- 资质还没读到的也保留。放生走游戏自己的 petMgr:ReqRemovePet，一组最多 10 只，一次只有一个请求在路上。
+-- 制卡走快速生产 L_ProductStore:req_CSProtoSimpleProductStart，做好的卡直接进背包。
+local RELEASE_GROUP = 10
+local RELEASE_SETTLE = 2.0     -- 新奇波出现后等几秒再判断（等资质数据同步）
+local RELEASE_TIMEOUT = 10
+local RELEASE_TRIES = 3
+local S_RANK = 7
+
+local function petList()
+  local store = GG("L_PetStore")
+  if not store then return nil end
+  local ok, list = pcall(function() return store:getPetList() end)
+  if ok and type(list) == "table" then return list, store end
+  return nil
+end
+
+local function petIsSpecial(store, p)
+  if (tonumber(p.special) or 0) > 0 or (tonumber(p.color) or 0) > 0 then return true end
+  for _, fn in ipairs({"getIsFlash", "getIsColor", "getIsSpecial"}) do
+    local ok, v = pcall(function() return store[fn](store, p) end)
+    if ok and v == true then return true end
+  end
+  return false
+end
+
+-- 返回保留原因；nil 表示可以放生
+local function petKeepReason(store, p)
+  if p.is_lock == true then return "已锁定" end
+  if p.canNotRelease == true then return "游戏标记不能放生" end
+  if petIsSpecial(store, p) then return "闪光/异色/星彩" end
+  if petRare(p.petId or p.id) then return "稀有种" end
+  if p.hero_id ~= nil and tostring(p.hero_id) ~= "0" then return "已绑角色" end
+  if (tonumber(p.work_status) or 0) ~= 0 or (tonumber(p.work_build) or 0) ~= 0 or
+     (tonumber(p.show_build_guid) or 0) ~= 0 or (tonumber(p.roulette_pos) or 0) ~= 0 then
+    return "在岗"
+  end
+  local count, best = 0, 0
+  for _, c in pairs(type(p.comprehension) == "table" and p.comprehension or {}) do
+    if type(c) == "table" then
+      count = count + 1
+      if c.feed_fruit == true then return "已喂果子" end
+      best = math.max(best, tonumber(c.level) or 0, tonumber(c.init_level) or 0)
+    end
+  end
+  if count == 0 then return "资质未读到" end
+  if best >= S_RANK then return "有 S 及以上资质" end
+  return nil
+end
+
+local function petRunBase()
+  local list = petList()
+  local base = {}
+  for _, p in pairs(list or {}) do
+    if type(p) == "table" and p.guid ~= nil then base[tostring(p.guid)] = true end
+  end
+  return base
+end
+
+local function releaseStep(t)
+  local R = S.rel
+  if R.inflight then
+    if t - (R.sentAt or t) < RELEASE_TIMEOUT then return true end
+    note("放生请求 10 秒没有回应，稍后重试")
+    R.inflight = nil
+  end
+  local list, store = petList()
+  if not list or not S.runPetBase then return false end
+  local group, pending = {}, 0
+  for _, p in pairs(list) do
+    if type(p) == "table" and p.guid ~= nil then
+      local key = tostring(p.guid)
+      if not S.runPetBase[key] and not R.kept[key] and (R.tries[key] or 0) < RELEASE_TRIES then
+        R.seen[key] = R.seen[key] or t
+        if t - R.seen[key] >= RELEASE_SETTLE then
+          local why = petKeepReason(store, p)
+          if why == "资质未读到" and t - R.seen[key] < 30 then
+            pending = pending + 1   -- 资质还没同步，下次再看
+          elseif why then
+            R.kept[key] = why
+            note(string.format("保留 %s：%s", tostring(p.pet_name or key), why))
+          elseif #group < (R.group or RELEASE_GROUP) then
+            group[#group + 1] = p.guid
+            R.names[key] = tostring(p.pet_name or key)
+          else
+            pending = pending + 1
+          end
+        else
+          pending = pending + 1
+        end
+      end
+    end
+  end
+  if #group == 0 then return pending > 0 end
+  local okW, mgr = pcall(function() return CS.Lens.Gameplay.Modules.Azur.AzurWorld.petMgr end)
+  if not okW or mgr == nil then
+    note("找不到游戏的奇波管理器，无法放生")
+    return false
+  end
+  for _, guid in ipairs(group) do
+    local key = tostring(guid)
+    R.tries[key] = (R.tries[key] or 0) + 1
+  end
+  R.inflight, R.sentAt = group, t
+  local ok, err = pcall(function()
+    mgr:ReqRemovePet(group, function(code)
+      local cur = S.rel
+      if not cur or cur.inflight ~= group then return end
+      cur.inflight = nil
+      code = tonumber(code) or 0
+      if code == 0 then
+        local names = {}
+        for _, g in ipairs(group) do names[#names + 1] = cur.names[tostring(g)] or tostring(g) end
+        S.stats.released = (S.stats.released or 0) + #group
+        note(string.format("已放生 %d 只：%s", #group, table.concat(names, "、")))
+      elseif code == 10557 and (cur.group or RELEASE_GROUP) > 1 then
+        cur.group = math.max(1, math.floor((cur.group or RELEASE_GROUP) / 2))
+        for _, g in ipairs(group) do cur.tries[tostring(g)] = (cur.tries[tostring(g)] or 1) - 1 end
+        note(string.format("服务器一次只收更少的奇波，改为每组 %d 只", cur.group))
+      else
+        note(string.format("放生被拒绝（错误码 %d），这 %d 只稍后重试", code, #group))
+      end
+    end)
+  end)
+  if not ok then
+    R.inflight = nil
+    note("放生请求发送失败：" .. clean(err))
+    return false
+  end
+  return true
+end
+
+local CRAFT_GAP = 5
+local CRAFT_TIMEOUT = 8
+
+local function craftProductOf(item)
+  S.craftProducts = S.craftProducts or {}
+  local cached = S.craftProducts[item]
+  if cached ~= nil then return cached end
+  local mgr = GG("L_ProductManager")
+  local found = false
+  if mgr then
+    local ok, list = pcall(function() return mgr:getQuickProductDataList() end)
+    for _, d in pairs(ok and type(list) == "table" and list or {}) do
+      if type(d) == "table" and tonumber(d.itemId) == item and tonumber(d.productId) then
+        found = {id = tonumber(d.productId), locked = d.isLock == true}
+        break
+      end
+    end
+  end
+  S.craftProducts[item] = found
+  return found
+end
+
+local function craftStep(t)
+  local C = S.craftState
+  if C.inflight then
+    if t - C.sentAt < CRAFT_TIMEOUT then return end
+    C.inflight = nil
+  end
+  if t < (C.nextAt or 0) then return end
+  C.nextAt = t + CRAFT_GAP
+  local item = math.floor(tonumber(S.craftItem) or 0)
+  local goal = math.floor(tonumber(S.craftBelow) or 0)
+  local bag = world() and world().BagMgr
+  if item <= 0 or goal <= 0 or not bag then return end
+  local have = 0
+  pcall(function() have = tonumber(bag:getItemNumByItemId(item)) or 0 end)
+  if have >= goal then C.warned = nil return end
+  local product = craftProductOf(item)
+  local mgr, store = GG("L_ProductManager"), GG("L_ProductStore")
+  if not product or not mgr or not store then
+    if not C.warned then note("这种星结卡不能快速生产，自动制卡跳过") C.warned = true end
+    return
+  end
+  if product.locked then
+    if not C.warned then note("这种星结卡的配方还没解锁，自动制卡跳过") C.warned = true end
+    return
+  end
+  local okI, idle = pcall(function() return mgr:onIsHadIdleQueueWithFastProduct() end)
+  if not okI or idle ~= true then return end   -- 生产队列满了，等它做完
+  local making = 0
+  pcall(function() making = tonumber(mgr:onGetInFastProductCount(product.id)) or 0 end)
+  local need = goal - have - making
+  if need <= 0 then return end
+  local most = 0
+  pcall(function() most = tonumber(mgr:getMaxCanProductNum(product.id)) or 0 end)
+  if most <= 0 then
+    if not C.warned then note("星结卡材料不足，自动制卡暂停") C.warned = true end
+    return
+  end
+  C.warned = nil
+  local amount = math.min(need, most)
+  C.inflight, C.sentAt = true, t
+  local ok, err = pcall(function()
+    store:req_CSProtoSimpleProductStart(product.id, amount, nil, function()
+      if S.craftState then S.craftState.inflight = nil end
+    end)
+  end)
+  if not ok then
+    C.inflight = nil
+    note("制卡请求发送失败：" .. clean(err))
+    return
+  end
+  S.stats.crafted = (S.stats.crafted or 0) + amount
+  note(string.format("星结卡 %d 张，少于 %d，开始制作 %d 张", have, goal, amount))
+end
+
+-- 每次 tick 调用；返回 true 表示放生还有没处理完的（抓满上限时等它处理完再停）
+local function upkeep()
+  local t = now()
+  S.stats = S.stats or {attempt = 0, ok = 0, fail = 0, last = ""}
+  if S.runPetBase == nil then
+    S.runPetBase = petRunBase()
+    S.rel = {seen = {}, kept = {}, tries = {}, names = {}, group = RELEASE_GROUP}
+    S.craftState = {}
+  end
+  local busy = false
+  if S.releaseWeak and t >= (S.rel.nextAt or 0) then
+    S.rel.nextAt = t + 1.0
+    busy = releaseStep(t)
+    S.rel.busy = busy
+  elseif S.releaseWeak then
+    busy = S.rel.busy or S.rel.inflight ~= nil
+  end
+  if S.craftAuto then craftStep(t) end
+  return busy
+end
+
 function S.tick(mode, radius, dexLimit, waitSeconds, weaken, hpPct, allowUnknown, arrived, targets, points, ballFallback, ballOverride, world, tpDelay, capDelay, skipAir, ballList, skipBoss, pointOnce, killNonSpecial, killDexFull, mapUnfilled, requireCatchable, muteToasts, killOthers, killSkipUnfilled, respawnSeconds, verifyCapture, spotRadius, spotStagger, spotAttempts, spotBatch, resumeTimer, autoRelease, autoCraft, releaseThreshold, craftThreshold, killOnFull, killRadius, spotSettleSeconds, recordSpecialOnly, killHits, groupKill)
   local okAll, ret = pcall(function()
     radius = bounded(radius, 25, 1, 120)
@@ -2343,6 +2602,24 @@ function S.tick(mode, radius, dexLimit, waitSeconds, weaken, hpPct, allowUnknown
     S.pointOnce = pointOnce == nil or flag(pointOnce)
     S.enabled = true   -- 走到这里说明 C++ 正在驱动捕捉；快照据此决定是否允许扫描
     applyDamageText()
+    -- 单次捕捉上限：从本次开始运行起计数，抓满后让 C++ 停止（S.captureLimit 由 C++ 每次 tick 前写入，0 = 不限）。
+    S.stats = S.stats or {attempt = 0, ok = 0, fail = 0, last = ""}
+    if S.runOkBase == nil then S.runOkBase = S.stats.ok or 0 end
+    S.runCaught = math.max(0, (S.stats.ok or 0) - S.runOkBase)
+    local limit = math.floor(tonumber(S.captureLimit) or 0)
+    local capStage = S.cap and S.cap.stage
+    local capBusy = capStage == "card" or capStage == "pet" or capStage == "refund"   -- 星结请求还没走完
+    -- 自动放生/制卡（星结请求在路上时不插队）；放生还没处理完时不因上限停下
+    local upkeepBusy = false
+    if not capBusy then
+      local okU, res = pcall(upkeep)
+      if okU then upkeepBusy = res == true else note("放生/制卡出错：" .. clean(res)) end
+    end
+    if limit > 0 and S.runCaught >= limit and not capBusy and not upkeepBusy then
+      local msg = string.format("本次已捕捉 %d 只，达到单次捕捉上限 %d，已停止", S.runCaught, limit)
+      note(msg)
+      return "stop|" .. msg
+    end
     S.killNonSpecial = flag(killNonSpecial)
     S.killDexFull = flag(killDexFull)
     S.mapUnfilled = flag(mapUnfilled)
@@ -2884,7 +3161,7 @@ function S.tick(mode, radius, dexLimit, waitSeconds, weaken, hpPct, allowUnknown
         local best, bestDistance
         for _, candidate in ipairs(scanNear(math.max(radius, 120))) do
           local captured = candidate.uuid and S.visited["e" .. tostring(candidate.uuid)]
-          if wanted(candidate) and not captured and not entityBlocked(candidate)
+          if wanted(candidate) and not captured and not entityBlocked(candidate) and not candidate.beast
              and not (candidate.boss and S.skipBoss) then
             if not bestDistance or (candidate.distance or 0) < bestDistance then
               best, bestDistance = candidate, candidate.distance or 0
@@ -3010,7 +3287,7 @@ function S.tick(mode, radius, dexLimit, waitSeconds, weaken, hpPct, allowUnknown
       if row.object_id and row.object_id < 0 then
         local direct = em.GetEntity(-row.object_id)
         local live = direct and rowFromHandle(direct, origin, true)
-        if live and live.catchable ~= false then
+        if live and live.catchable ~= false and not live.beast then
           if S.mode ~= "map" or nameAllowed(live.name, live.pet_id) or live.special then
             S.target = live
             S.visited[pointKey(row)] = true
@@ -3031,7 +3308,7 @@ function S.tick(mode, radius, dexLimit, waitSeconds, weaken, hpPct, allowUnknown
       local match
       if #nameList > 0 then
         for _, candidate in ipairs(rows) do
-          if candidate.name_known then
+          if candidate.name_known and not candidate.beast then
             if captureListed(candidate.name, candidate.pet_id) then match = candidate end
           end
           if match then break end
@@ -3039,7 +3316,7 @@ function S.tick(mode, radius, dexLimit, waitSeconds, weaken, hpPct, allowUnknown
       else
         for _, candidate in ipairs(rows) do
           local full = (not S.ignoreDex) and candidate.dex ~= nil and candidate.dex >= dexLimit
-          if not full and (candidate.catchable or not candidate.boss) then match = candidate; break end
+          if not full and not candidate.beast and (candidate.catchable or not candidate.boss) then match = candidate; break end
         end
         if not match then
           for _, candidate in ipairs(rows) do
@@ -3068,6 +3345,12 @@ function S.tick(mode, radius, dexLimit, waitSeconds, weaken, hpPct, allowUnknown
       return "idle|目标实体已变化，重新搜寻"
     end
     local catchable = tryCatchable(h, me)
+    if not catchable and (row.beast or entityStatic(row.entity_id, d).beast) then
+      S.visited["e" .. tostring(row.uuid)] = true
+      S.target = nil
+      S.phase = "idle"
+      return string.format("idle|%s 是凶兽（不能捕捉的敌怪），跳过", tostring(row.name or ""))
+    end
     if not catchable and not row.special and S.requireCatchable ~= false then
       S.visited["e" .. tostring(row.uuid)] = true
       S.target = nil
@@ -3225,12 +3508,13 @@ function S.snapshot()
       if bag then pcall(function() ballCount = tonumber(bag:getItemNumByItemId(ball)) or 0 end) end
     end
     return string.format(
-      '{"ready":true,"phase":%s,"mode":%s,"ball":%d,"ballCount":%d,"ballSource":%s,"balls":[%s],"target":%s,"history":[%s],"stats":{"attempt":%d,"ok":%d,"fail":%d,"last":%s},"special":%s,"probe":%s,"capStage":%s,"capError":%s,"scanError":%s,"targets":[%s],"near":[%s],"killCount":%d,"tpCount":%d,"tpLog":[%s],"pointList":[%s],"log":[%s],"logSeq":%d}',
+      '{"ready":true,"phase":%s,"mode":%s,"ball":%d,"ballCount":%d,"ballSource":%s,"balls":[%s],"target":%s,"history":[%s],"stats":{"attempt":%d,"ok":%d,"fail":%d,"released":%d,"crafted":%d,"last":%s},"special":%s,"probe":%s,"capStage":%s,"capError":%s,"scanError":%s,"targets":[%s],"near":[%s],"killCount":%d,"tpCount":%d,"tpLog":[%s],"pointList":[%s],"log":[%s],"logSeq":%d}',
       jsonString(S.phase or "idle"), jsonString(S.mode or "near"),
       ball, ballCount, jsonString(ballSource or ""),
       table.concat(ballRows, ","), targetJson, table.concat(history, ","),
       tonumber(S.stats and S.stats.attempt) or 0, tonumber(S.stats and S.stats.ok) or 0,
-      tonumber(S.stats and S.stats.fail) or 0, jsonString((S.stats and S.stats.last) or ""),
+      tonumber(S.stats and S.stats.fail) or 0, tonumber(S.stats and S.stats.released) or 0,
+      tonumber(S.stats and S.stats.crafted) or 0, jsonString((S.stats and S.stats.last) or ""),
       jsonString((function()
         local parts = {}
         for kind, count in pairs(S.specialStats or {}) do parts[#parts + 1] = string.format("%s %d", kind, count) end
@@ -3973,6 +4257,8 @@ end
 
 function S.stop()
   S.enabled = false
+  S.runOkBase = nil   -- 下次开始运行时重新计算单次捕捉数量
+  S.runPetBase = nil  -- 下次开始运行时重新记录仓库里已有的奇波（只放生之后新捕捉到的）
   applyDamageText()
   -- resumeTimer=true：保留本轮计时和进度，重开后继续倒计时；
   -- resumeTimer=false：清空计时和进度，重开后从第一点开始新一轮。
