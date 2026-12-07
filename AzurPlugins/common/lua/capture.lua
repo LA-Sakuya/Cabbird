@@ -2354,6 +2354,38 @@ local function petRunBase()
   return base
 end
 
+-- 放生回包后游戏会弹“返还素材”的奖励窗口：PetManager 回包 → WorldAdapter.showRewards →
+-- L_AzurMediator.showRewards → L_RewardManager:showPage（飞字时 L_FlyMsgManager:showItemServerRewards）。
+-- 后两个是运行时按全局名查的，放生请求在路上和回包后几秒内把它们拦掉；停止或卸载时由 S.restoreToasts 还原
+local REWARD_HOOKS = {{"L_RewardManager", "showPage"}, {"L_FlyMsgManager", "showItemServerRewards"}}
+local REWARD_MUTE_AFTER = 2.0
+
+local function releaseMuting()
+  local R = S.rel
+  return S.enabled == true and R ~= nil and (R.inflight ~= nil or now() < (R.muteUntil or 0))
+end
+
+local function installRewardMute()
+  S.rewardOriginals = S.rewardOriginals or {}
+  for _, hook in ipairs(REWARD_HOOKS) do
+    local key = hook[1] .. "." .. hook[2]
+    local obj = GG(hook[1])
+    if obj and not S.rewardOriginals[key] then
+      local fn
+      pcall(function() fn = obj[hook[2]] end)
+      if type(fn) == "function" then
+        local ok = pcall(function()
+          obj[hook[2]] = function(...)
+            if releaseMuting() then return end
+            return fn(...)
+          end
+        end)
+        if ok then S.rewardOriginals[key] = {obj = obj, method = hook[2], fn = fn} end
+      end
+    end
+  end
+end
+
 local function releaseStep(t)
   local R = S.rel
   if R.inflight then
@@ -2398,12 +2430,14 @@ local function releaseStep(t)
     local key = tostring(guid)
     R.tries[key] = (R.tries[key] or 0) + 1
   end
+  installRewardMute()
   R.inflight, R.sentAt = group, t
   local ok, err = pcall(function()
     mgr:ReqRemovePet(group, function(code)
       local cur = S.rel
       if not cur or cur.inflight ~= group then return end
       cur.inflight = nil
+      cur.muteUntil = now() + REWARD_MUTE_AFTER
       code = tonumber(code) or 0
       if code == 0 then
         local names = {}
@@ -3825,6 +3859,10 @@ function S.restoreToasts()
     local entry = S.toastOriginals[i]
     pcall(function() entry.obj[entry.method] = entry.fn end)
   end
+  for _, entry in pairs(S.rewardOriginals or {}) do
+    pcall(function() entry.obj[entry.method] = entry.fn end)
+  end
+  S.rewardOriginals = {}
   S.toastOriginals = {}
   S.toastFiltered = false
   S.toastRetryAt = nil
