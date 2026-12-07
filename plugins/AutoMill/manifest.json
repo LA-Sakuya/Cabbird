@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 2,
+  "id": "azur.auto-mill",
+  "name": "SS_AutoMill",
+  "author": "Azur",
+  "license": "AGPL-3.0-only",
+  "version": "0.1.2",
+  "description": "Turns crops into the stone mill's flours, pastes and sauces by manual targets or a black/white list, collects the output and lists the home items in the bag with their ids.",
+  "entry": "plugin.dll",
+  "api": {
+    "major": 1,
+    "minMinor": 0,
+    "maxMinor": 0
+  },
+  "games": [
+    "ap"
+  ],
+  "builds": [
+    "ap-*"
+  ],
+  "loadPhase": "game-ready",
+  "services": [
+    {
+      "id": "cabbird.ui",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.window",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.localization",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.config",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.scheduler",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.unity.il2cpp",
+      "minVersion": 1
+    },
+    {
+      "id": "cabbird.core",
+      "minVersion": 1,
+      "optional": true
+    }
+  ],
+  "capabilities": [
+    "ui",
+    "ui-window",
+    "configuration",
+    "scheduler",
+    "unity-il2cpp"
+  ]
+}

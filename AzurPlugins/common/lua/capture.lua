@@ -2103,6 +2103,7 @@ local function spotTick(origin, nameList)
       R.settleUntil = t + (S.spotSettleSeconds or 10)
       R.retried = false
       R.arrivedAt = t
+      R.worked = false
       S.spotScanJob = nil
       S.spotScanNext = nil
       note(string.format("到达第 %d/%d 个点，等待奇波载入", R.index, #R.stops))
@@ -2121,10 +2122,13 @@ local function spotTick(origin, nameList)
       R.killed = R.killed or {}
       local radius = S.killRadius or S.spotRadius or 30
       local fresh, victims = 0, {}
-      local scanned = spotScanStep(radius)
+      local scanned, passStart = spotScanStep(radius)
       if not scanned then
         return string.format("busy|第 %d 个点扫描中（%.0fs）", R.index, math.max(0, (R.settleUntil or t) - t))
       end
+      -- 先等落地时间（S.spotLandSeconds，可调）过去、怪物载入完再开杀；闪光照常立即捕捉
+      local landed = (R.arrivedAt or t) + math.max(0, tonumber(S.spotLandSeconds) or 2)
+      local afterLanding = (passStart or 0) >= landed
       for _, candidate in ipairs(scanned) do
         if (candidate.special or candidate.name_known) and (candidate.distance or 0) <= radius then
           local key = tostring(candidate.uuid)
@@ -2136,8 +2140,8 @@ local function spotTick(origin, nameList)
                 spotEnqueue(R, candidate)
                 fresh = fresh + 1
               end
-            elseif candidate.name_known and nameAllowed(candidate.name, candidate.pet_id) and #victims < 8
-                   and rowStillAlive(candidate) then
+            elseif afterLanding and candidate.name_known and nameAllowed(candidate.name, candidate.pet_id)
+                   and #victims < 8 and rowStillAlive(candidate) then
               victims[#victims + 1] = candidate
             end
           end
@@ -2167,25 +2171,31 @@ local function spotTick(origin, nameList)
         R.nextSubmit = 0
         return string.format("busy|第 %d 个点发现 %d 只闪光奇波，开始捕捉", R.index, fresh)
       end
-      if t >= (R.settleUntil or 0) then
+      if t >= (R.settleUntil or 0) and afterLanding then
         note(string.format("第 %d 个点选杀完成，跳转", R.index))
         return spotNextStop(R)
       end
       return string.format("busy|第 %d 个点继续扫描（%.0fs）", R.index, (R.settleUntil or t) - t)
     end
-    -- 杀戮名单：先把本站的杀戮目标排进击杀队列（闪光和特殊个体永远捕捉，不杀）
+    -- 杀戮名单：先把本站的杀戮目标排进击杀队列（闪光和特殊个体永远捕捉，不杀）。
+    -- 击杀只从落地时间（S.spotLandSeconds）之后开始的扫描算起：先等载入再开杀，
+    -- 否则落地前就把先载入的几只打掉，后载入的又要再等一轮
     local nearby, passStart = spotScanStep(S.spotRadius or 30)
     if not nearby then
       return string.format("busy|第 %d 个点等待载入（%.0fs）", R.index, math.max(0, (R.settleUntil or t) - t))
     end
+    local landed = (R.arrivedAt or t) + math.max(0, tonumber(S.spotLandSeconds) or 2)
+    local afterLanding = (passStart or 0) >= landed
     R.killed = R.killed or {}
     local victims = {}
-    for _, candidate in ipairs(nearby) do
-      local key = tostring(candidate.uuid)
-      if candidate.name_known and not candidate.special and killListed(candidate.name, candidate.pet_id)
-         and (candidate.distance or 0) <= (S.spotRadius or 30) and not R.killed[key] and #victims < 8
-         and rowStillAlive(candidate) then
-        victims[#victims + 1] = candidate
+    if afterLanding then
+      for _, candidate in ipairs(nearby) do
+        local key = tostring(candidate.uuid)
+        if candidate.name_known and not candidate.special and killListed(candidate.name, candidate.pet_id)
+           and (candidate.distance or 0) <= (S.spotRadius or 30) and not R.killed[key] and #victims < 8
+           and rowStillAlive(candidate) then
+          victims[#victims + 1] = candidate
+        end
       end
     end
     if #victims > 0 then
@@ -2195,7 +2205,7 @@ local function spotTick(origin, nameList)
         S.killQueue[#S.killQueue + 1] = {entity_id = target.entity_id, name = target.name, tries = 0, hp0 = target.hp}
       end
       if not S.killing then S.killing = table.remove(S.killQueue, 1) end
-      if R.stops[R.index] then S.spotEmpty[spotKey(R.stops[R.index])] = 0 end
+      R.worked = true
       return string.format("busy|第 %d 个点击杀 %d 只杀戮名单奇波", R.index, #victims)
     end
     local fresh = 0
@@ -2214,18 +2224,18 @@ local function spotTick(origin, nameList)
     local key = stop and spotKey(stop) or ""
     if fresh > 0 then
       S.spotEmpty[key] = 0
+      R.worked = true
       R.phase = "capture"
       R.nextSubmit = 0
       return string.format("busy|第 %d 个点发现 %d 只名单奇波，开始投掷", R.index, fresh)
     end
-    -- 落地 3 秒后，附近的怪物已经载入却没有名单目标：不用等满，直接下一站
+    -- 落地后，附近的怪物已经载入却没有名单目标：不用等满，直接下一站
     -- 只认落地时间（S.spotLandSeconds，可调，设备慢时怪物载入得晚）之后才开始的一遍扫描，
-    -- 避免怪物还没载入就下"没有目标"的结论；落地时间内扫到的目标照常捕捉/击杀
+    -- 避免怪物还没载入就下"没有目标"的结论；落地时间内扫到的捕捉目标照常捕捉
     local settle = S.spotSettleSeconds or 10
-    local landed = (R.arrivedAt or t) + math.max(0, tonumber(S.spotLandSeconds) or 2)
-    local early = false
-    if (passStart or 0) >= landed then
-      local loaded, found = false, false
+    local early, found = false, false
+    if afterLanding then
+      local loaded = false
       for _, row in ipairs(nearby) do
         if rowAlive(row) then
           loaded = true
@@ -2234,7 +2244,13 @@ local function spotTick(origin, nameList)
       end
       early = loaded and not found
     end
-    if early or (t >= (R.settleUntil or 0) and (passStart or 0) >= landed) then
+    -- 本站已经杀过/抓过：目标清完就走，不算空点（否则连续 3 轮后会被当成错误点位跳过）
+    if R.worked and afterLanding and not found and not S.killing and #(S.killQueue or {}) == 0 then
+      S.spotEmpty[key] = 0
+      note(string.format("第 %d 个点的目标已处理完，前往下一站", R.index))
+      return spotNextStop(R)
+    end
+    if early or (t >= (R.settleUntil or 0) and afterLanding) then
       S.spotEmpty[key] = (S.spotEmpty[key] or 0) + 1
       if early then
         note(string.format("第 %d 个点附近只有非名单怪物（%s），前往下一站", R.index, rowNames(nearby)))

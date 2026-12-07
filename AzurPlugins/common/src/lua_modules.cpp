@@ -33,6 +33,9 @@ inline constexpr std::string_view capture{};
 #ifndef AZUR_EMBEDDED_LUA_SOURCES_CAPTURE_POINTS
 inline constexpr std::string_view capture_points{};
 #endif
+#ifndef AZUR_EMBEDDED_LUA_SOURCES_MILL
+inline constexpr std::string_view mill{};
+#endif
 #ifndef AZUR_EMBEDDED_LUA_SOURCES_PICKUP
 inline constexpr std::string_view pickup{};
 #endif
@@ -57,6 +60,7 @@ ModuleSpec Spec(LuaModule module) {
     case LuaModule::EggPoints: return {"__azur_egg_points", "count", lua_sources::egg_points};
     case LuaModule::Capture: return {"__azur_capture", "tick", lua_sources::capture};
     case LuaModule::CapturePoints: return {"__azur_capture_points", "live", lua_sources::capture_points};
+    case LuaModule::Mill: return {"__azur_mill", "tick", lua_sources::mill};
     case LuaModule::Pickup: return {"__azur_pick", "tick", lua_sources::pickup};
     }
     return {};

@@ -20,7 +20,8 @@
 - 各模式抓什么：附近 / 全图 / 路线只抓捕捉名单里的（附近模式名单为空时只抓闪光和特殊个体）；
   补充图鉴抓图鉴未满 5 只的；杀戮名单里的奇波在所有模式下都只杀不抓。
 - 路线规划：按族（可多选进化链）、系别或整张地图，从奇波刷新点目录生成本图站点；也可手动记录点。
-- 一轮结束后按设置的刷新时间等待再开始下一轮（从每轮开始时计时）；连续多轮为空的站点自动跳过；宝箱怪（ミミック）忽略。
+- 一轮结束后按设置的刷新时间等待再开始下一轮（从每轮开始时计时）；连续多轮为空的站点自动跳过（击杀或捕捉过的站点不算空）；宝箱怪（ミミック）忽略。
+- 到点后先等落地判断时间过去、奇波载入完再开始击杀，本站目标处理完立即前往下一站。
 - 击杀：每次攻击的段数可调（1～64），正在死亡的奇波不会再被当成目标；运行时可隐藏伤害数字（停止后恢复）。
 - 到点后等待加载的时间、落地判断时间、扫描耗时上限和间隔都可在设置里调整，适应不同性能的电脑。
 - 日志写入 `<Cabbird 目录>\Cabbird\logs\cabbird-runtime.jsonl`（搜索 `SS_RouteCapture`），运行时每分钟记录一次耗时（`perf tick` / `perf lua`）。
@@ -37,6 +38,14 @@
 
 > **已知问题**：奇波蛋和每日宝箱可能存在问题（可能前往已经没有蛋的位置、漏掉部分蛋，或无法打开每日随机宝箱）。
 
+### SS_自动石磨（SS_AutoMill）
+
+把背包里的农作物自动排进石磨，做成面粉、酱等石磨产物（不含矿石粉），队列全部完成后一次领取再继续下单。
+
+- 两种模式：手动指定作物和数量；或按黑名单 / 白名单，把名单允许的作物全部做掉，可设每种作物保留数量。
+- 家园物品页：列出背包里的家园物品名称与 ID。
+- 检查间隔和下单确认等待时间可在设置里调整。
+
 ### SS_战斗（SS_Combat）
 
 - 无敌：角色不受伤害。
@@ -47,7 +56,7 @@
 
 ## 直接使用
 
-仓库根目录的 `plugins/RouteCapture/`、`plugins/AutoCollect/` 和 `plugins/Combat/` 是编译好的插件包（manifest、plugin.dll、locales、profile）。
+仓库根目录的 `plugins/RouteCapture/`、`plugins/AutoCollect/`、`plugins/Combat/` 和 `plugins/AutoMill/` 是编译好的插件包（manifest、plugin.dll、locales、profile）。
 把需要的文件夹复制到 `<Cabbird 目录>\Cabbird\plugins\` 下，在插件管理器里启用即可。
 
 - SS_路线捕捉 请勿与 Kibo / RarityScan 的捕捉、其他奇波路线插件或杀戮光环同时运行。
@@ -62,9 +71,11 @@
 | `plugins/AutoCollect/` | 包：manifest、locales、profile、UI 需求文档；`plugin.cpp` 以 `AZUR_FARM_COLLECT` 编译共享源码 `plugins/Farm/farm.inc` |
 | `plugins/Farm/` | 采集共享源码与源文案目录 `locales/zh-CN.json` |
 | `plugins/Combat/` | 包与源码：无敌、隐身、倍攻、技能无冷却、杀戮光环；倍攻的 Hook 入口在 `profile/compatibility.profile.json` |
+| `plugins/AutoMill/` | 包与源码：石磨自动制作与领取、家园物品列表 |
 | `common/` | 公共静态库：Lua 桥（经游戏 xLua 执行）、IL2CPP 托管调用、贴地传送、刷新点目录 |
-| `common/lua/` | 嵌入插件的 Lua 模块：`capture.lua`、`capture_points.lua`（捕捉），`collect.lua`、`egg_points.lua`、`pickup.lua`（采集），`aura.lua`（杀戮光环，采集与战斗共用） |
+| `common/lua/` | 嵌入插件的 Lua 模块：`capture.lua`、`capture_points.lua`（捕捉），`collect.lua`、`egg_points.lua`、`pickup.lua`（采集），`aura.lua`（杀戮光环，采集与战斗共用），`mill.lua`（石磨） |
 | `common/data/kibo_points.tsv` | 奇波刷新点目录，由 `tools/gen_kibo_points.py` 从解包的游戏数据生成 |
+| `common/data/home_items.tsv` | 家园物品名称与 ID，由 `tools/gen_home_items.py` 从解包的游戏数据生成 |
 | `tools/` | 文案同步、文案键检查、Lua 语法检查、刷新点与奇波蛋位置生成脚本 |
 
 ## 构建
@@ -73,7 +84,7 @@
 
 ```powershell
 cmake -S AzurPlugins -B AzurPlugins/.build
-cmake --build AzurPlugins/.build --config RelWithDebInfo --target azur_route_capture azur_auto_collect azur_combat
+cmake --build AzurPlugins/.build --config RelWithDebInfo --target azur_route_capture azur_auto_collect azur_combat azur_auto_mill
 ```
 
 产物在 `AzurPlugins/.build/packages/<包名>/`，使用时不需要 `plugin.lib`、`plugin.exp`、`.pdb`。

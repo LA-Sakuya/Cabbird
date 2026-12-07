@@ -9,7 +9,7 @@
 
 namespace azur {
 
-enum class LuaModule { Aura, Exploration, Utilities, Collect, Tasks, EggPoints, Capture, CapturePoints, Pickup };
+enum class LuaModule { Aura, Exploration, Utilities, Collect, Tasks, EggPoints, Capture, CapturePoints, Pickup, Mill };
 
 // Loads `module` (and its Kibo dependencies) when its API table is missing from the current Lua
 // VM, e.g. on first use or after the game restarted Lua. Game domain only.
