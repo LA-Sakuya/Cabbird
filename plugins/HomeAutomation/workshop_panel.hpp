@@ -76,7 +76,7 @@ class Panel final {
     struct Range2 { float low, high; };
     static constexpr Range2 kInterval{1.f, 30.f}, kConfirmWait{2.f, 30.f};
 
-    enum class Kind { StartHatch, StopHatch, StartCook, StopCook, StartGoods, StopGoods, Refresh, ScanCook };
+    enum class Kind { StartHatch, StopHatch, StartCook, StopCook, StartGoods, StopGoods, Refresh, ScanCook, Options };
     struct Command {
         Kind kind{};
         Settings settings;
@@ -170,6 +170,9 @@ public:
             return;
         }
         if (!config_.Queue(Json(settings_))) Log("workshop settings could not be queued for saving");
+        // A running task picks up collect toggles, interval and confirm wait now, even if the tab closes next.
+        Send(Kind::Options);
+        Exchange();
     }
 
     // Lifecycle domain.
@@ -400,7 +403,8 @@ private:
             Note(F(m.sentKey, m.sent, {name(key), std::to_string(result.confirmedUnits)}));
         }
         if (const int key = result.refusedKey; key > 0) Note(F(m.refusedKey, m.refused, {name(key)}));
-        if (result.outcome != Outcome::Idle) return;
+        // Full with no target left: the queues may only hold finished products nobody collects.
+        if (result.outcome != Outcome::Idle && !(result.outcome == Outcome::Full && left.empty())) return;
         int busy = 0;
         for (const auto& site : sites) busy += site.left + (collect ? site.done : 0);
         if (busy > 0 || endless) return;
@@ -413,6 +417,7 @@ private:
         case Kind::StartHatch:
             hatchRun_ = settingsSeen_ = command.settings;
             hatchery_.Reset();
+            nextTick_ = {};
             hatching_ = true;
             Note(T("workshop.log.hatch_start", "Hatching started"));
             break;
@@ -423,6 +428,7 @@ private:
         case Kind::StartCook:
             cookRun_ = settingsSeen_ = command.settings;
             cook_.Reset();
+            nextTick_ = {};
             local_.cookLeft.clear();
             for (const auto& job : cookRun_.cook) if (job.units > 0) local_.cookLeft[job.recipe] = job.units;
             cooking_ = true;
@@ -435,6 +441,7 @@ private:
         case Kind::StartGoods:
             goodsRun_ = settingsSeen_ = command.settings;
             goods_.Reset();
+            nextTick_ = {};
             rising_.clear();
             local_.goodsLeft.clear();
             if (goodsRun_.goodsMode == 0)
@@ -454,8 +461,14 @@ private:
             settingsSeen_ = command.settings;
             Refresh(r, command.detail, command.settings);
             break;
+        case Kind::Options:
+            settingsSeen_ = command.settings;
+            // A shorter interval applies from now instead of after the tick already planned.
+            if (Running())
+                nextTick_ = std::min(nextTick_, Clock::now() +
+                    std::chrono::duration_cast<Clock::duration>(std::chrono::duration<float>(settingsSeen_.interval)));
+            break;
         }
-        nextTick_ = {};
     }
     static CabbirdStatusV1 CABBIRD_CALL Work(void* raw, const CabbirdIl2CppApiV2* api) noexcept {
         auto& p = *static_cast<Panel*>(raw);
